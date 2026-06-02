@@ -1,0 +1,56 @@
+import Link from "next/link";
+import db, { getSetting } from "@/lib/db";
+import NewChatButton from "@/components/NewChatButton";
+
+export const dynamic = "force-dynamic";
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 5) return "Still up";
+  if (h < 12) return "Good morning";
+  if (h < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+export default function Dashboard() {
+  const name = getSetting("display_name") || "";
+  const hasKey = !!getSetting("deepseek_api_key");
+  const memCount = (
+    db.prepare("SELECT COUNT(*) c FROM memories").get() as { c: number }
+  ).c;
+
+  return (
+    <div className="container">
+      <div className="greeting">
+        {greeting()}
+        {name ? `, ${name}` : ""} 👋
+      </div>
+      <p className="sub">
+        Your personal AI hub · {memCount} memories remembered
+      </p>
+
+      {!hasKey && (
+        <div
+          className="card"
+          style={{ borderColor: "var(--accent)", marginBottom: 16 }}
+        >
+          <h3>🔑 Add your DeepSeek API key to start</h3>
+          <p>
+            ZeroArc needs your key to chat.{" "}
+            <Link href="/settings" style={{ color: "var(--accent)" }}>
+              Open Settings →
+            </Link>
+          </p>
+        </div>
+      )}
+
+      <div className="grid" style={{ marginBottom: 22 }}>
+        <NewChatButton variant="card" />
+        <Link className="action" href="/memory">
+          <div className="big">🧠 Memory</div>
+          <div className="small">What ZeroArc remembers about you</div>
+        </Link>
+      </div>
+    </div>
+  );
+}

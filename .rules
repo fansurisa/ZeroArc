@@ -1,0 +1,17 @@
+ZeroArc — AI agent rules (full details in AGENTS.md).
+
+MOST IMPORTANT — avoid the "Cannot find module './NNN.js'" error:
+- This is a corrupted Next.js .next cache, NOT a code bug. Do not try to "fix" the code for it.
+- Only ONE `npm run dev` server may run at a time. Never start a second one.
+- Never run `npm run build` while the dev server is running.
+- To recover: stop the dev server, delete the `.next` folder, then restart (START-ZeroArc.bat does this automatically).
+- After editing next.config.js, restart the dev server.
+
+Key code rules:
+- Storage is Node's built-in `node:sqlite` (src/lib/db.ts). Do NOT add better-sqlite3.
+- `.get()/.all()` return null-prototype rows — `.map()` them to plain objects before passing
+  from a Server Component to a Client Component.
+- DeepSeek (https://api.deepseek.com) has NO embeddings endpoint. RAG uses local BM25 in src/lib/rag.ts. Do not add a DeepSeek embeddings call.
+- Stay on Next.js 14.2.x. Keep the API key and all data local.
+
+See AGENTS.md for the complete guide.

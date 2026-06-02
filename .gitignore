@@ -1,0 +1,24 @@
+# dependencies
+/node_modules
+
+# next.js
+/.next
+/out
+
+# production
+/build
+
+# local data — your chats, memories, and settings live here. Never commit.
+/data
+
+# secrets
+.env
+.env.local
+.env*.local
+
+# misc
+*.log
+.DS_Store
+
+# Claude Code local (personal) settings
+.claude/settings.local.json

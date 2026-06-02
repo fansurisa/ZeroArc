@@ -1,0 +1,103 @@
+import { DatabaseSync } from 'node:sqlite';
+import path from 'path';
+import fs from 'fs';
+
+// Keep a single DB connection alive across Next.js hot-reloads in dev.
+declare global {
+  // eslint-disable-next-line no-var
+  var __zeroarc_db: DatabaseSync | undefined;
+}
+
+function createDb(): DatabaseSync {
+  const dataDir = path.join(process.cwd(), 'data');
+  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+
+  const database = new DatabaseSync(path.join(dataDir, 'zeroarc.db'));
+  database.exec('PRAGMA journal_mode = WAL;');
+  database.exec('PRAGMA busy_timeout = 5000;');
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key   TEXT PRIMARY KEY,
+      value TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      title      TEXT NOT NULL DEFAULT 'New chat',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER NOT NULL,
+      role            TEXT NOT NULL,
+      content         TEXT NOT NULL,
+      created_at      INTEGER NOT NULL
+    );
+
+    -- Smart memory: durable facts about the user, learned across chats.
+    CREATE TABLE IF NOT EXISTS memories (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      content    TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL
+    );
+
+    -- RAG: uploaded documents and their indexed text chunks.
+    CREATE TABLE IF NOT EXISTS documents (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      filename    TEXT NOT NULL,
+      stored_path TEXT NOT NULL,
+      ext         TEXT,
+      size        INTEGER,
+      pages       INTEGER,
+      created_at  INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chunks (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      document_id INTEGER NOT NULL,
+      page        INTEGER,
+      ord         INTEGER NOT NULL,
+      content     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(document_id);
+  `);
+
+  return database;
+}
+
+// Open the connection lazily — only on first real use at runtime, never at
+// import/build time (Next.js build workers would otherwise collide on the file).
+function getDb(): DatabaseSync {
+  if (!global.__zeroarc_db) global.__zeroarc_db = createDb();
+  return global.__zeroarc_db;
+}
+
+// A thin proxy so existing `db.prepare(...)` / `db.exec(...)` calls keep working,
+// while the actual connection is created on first access.
+const db = new Proxy({} as DatabaseSync, {
+  get(_target, prop: string) {
+    const real = getDb() as unknown as Record<string, unknown>;
+    const value = real[prop];
+    return typeof value === 'function' ? value.bind(real) : value;
+  },
+});
+
+export default db;
+
+// ---- Settings helpers -------------------------------------------------------
+export function getSetting(key: string): string | null {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  return row?.value ?? null;
+}
+
+export function setSetting(key: string, value: string): void {
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(key, value);
+}

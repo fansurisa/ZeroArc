@@ -45,9 +45,9 @@ export default function Sidebar() {
           <button
             className="btn icon sidebar-toggle"
             onClick={toggle}
-            aria-label="Toggle sidebar"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
-            {collapsed ? "☰" : "✕"}
+            {collapsed ? "☰" : "◀"}
           </button>
         </div>
 

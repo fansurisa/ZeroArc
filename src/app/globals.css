@@ -390,18 +390,27 @@ select {
     border-right: 1px solid var(--border);
     transition:
         width 0.25s ease,
-        min-width 0.25s ease,
-        opacity 0.25s ease;
+        min-width 0.25s ease;
     overflow: hidden;
     z-index: 20;
 }
 
+/* Collapsed: thin strip with just the toggle icon */
 .sidebar.collapsed {
-    width: 0;
-    min-width: 0;
-    border-right: none;
-    opacity: 0;
-    pointer-events: none;
+    width: 48px;
+    min-width: 48px;
+}
+
+.sidebar.collapsed .brand,
+.sidebar.collapsed .sidebar-new,
+.sidebar.collapsed .sidebar-chats,
+.sidebar.collapsed .sidebar-bottom {
+    display: none;
+}
+
+.sidebar.collapsed .sidebar-top {
+    justify-content: center;
+    padding: 14px 0 8px;
 }
 
 .sidebar-top {

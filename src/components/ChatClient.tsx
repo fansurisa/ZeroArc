@@ -4,9 +4,28 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Menu, Bell } from "lucide-react";
 import { useSidebar } from "@/components/SidebarContext";
+import {
+  parseReminderFromMessage,
+  addEvent,
+  relativeLabel,
+  formatTime,
+} from "@/lib/calendar";
 
-type Msg = { role: "user" | "assistant"; content: string };
+type MsgMeta = {
+  model?: string;
+  tokens?: number;
+  estimated?: boolean;
+  durationMs?: number;
+  timestamp?: string;
+};
+
+type Msg = {
+  role: "user" | "assistant";
+  content: string;
+  meta?: MsgMeta;
+};
 
 export default function ChatClient({
   conversationId,
@@ -26,8 +45,14 @@ export default function ChatClient({
   const [messages, setMessages] = useState<Msg[]>(initialMessages);
   const [input, setInput] = useState("");
   const [model, setModel] = useState(defaultModel);
+  const [thinking, setThinking] = useState(() => {
+    if (typeof window !== "undefined")
+      return localStorage.getItem("zeroarc.thinking") === "true";
+    return false;
+  });
   const [busy, setBusy] = useState(false);
   const [memHint, setMemHint] = useState("");
+  const [reminderHint, setReminderHint] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
@@ -51,30 +76,34 @@ export default function ChatClient({
   async function send() {
     const text = input.trim();
     if (!text || busy) return;
-
     setBusy(true);
     setMemHint("");
+    setReminderHint("");
     setInput("");
     if (taRef.current) taRef.current.style.height = "auto";
 
+    const startTime = performance.now();
     const next: Msg[] = [
       ...messages,
-      { role: "user", content: text },
-      { role: "assistant", content: "" },
+      { role: "user" as const, content: text },
+      { role: "assistant" as const, content: "" },
     ];
     setMessages(next);
-    const assistantIndex = next.length - 1;
+    const aiIdx = next.length - 1;
 
+    let acc = "";
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversationId: convId, message: text, model }),
       });
-
       if (!res.ok || !res.body) {
-        const errText = await res.text().catch(() => "Request failed");
-        updateAssistant(assistantIndex, `⚠️ ${errText}`);
+        const err = await res.text().catch(() => "Failed");
+        updateMsg(aiIdx, `⚠ ${err}`, {
+          model,
+          durationMs: performance.now() - startTime,
+        });
         setBusy(false);
         return;
       }
@@ -83,35 +112,60 @@ export default function ChatClient({
       if (createdId && !convId) {
         const id = Number(createdId);
         setConvId(id);
-        const newTitle = text.length > 50 ? text.slice(0, 50) + "…" : text;
-        setTitle(newTitle);
+        setTitle(text.length > 50 ? text.slice(0, 50) + "…" : text);
         window.history.replaceState(null, "", `/chat/${id}`);
       }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let acc = "";
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         acc += decoder.decode(value, { stream: true });
-        updateAssistant(assistantIndex, acc);
+        updateMsg(aiIdx, acc);
       }
     } catch (e) {
-      updateAssistant(assistantIndex, `⚠️ Connection error: ${String(e)}`);
+      updateMsg(aiIdx, `⚠ Connection error`, {
+        model,
+        durationMs: performance.now() - startTime,
+      });
     } finally {
+      const duration = performance.now() - startTime;
+      const tokens = Math.ceil(acc.length / 4);
+      updateMsg(aiIdx, acc || "⚠ No response", {
+        model: model === "deepseek-reasoner" ? "DeepSeek R1" : "DeepSeek V3",
+        tokens,
+        estimated: true,
+        durationMs: duration,
+        timestamp: new Date().toLocaleTimeString("en-US", {
+          hour: "numeric",
+          minute: "2-digit",
+          hour12: true,
+        }),
+      });
       setBusy(false);
       router.refresh();
       if (convId) extractMemory();
+      maybeCreateReminder(text);
     }
   }
 
-  function updateAssistant(index: number, content: string) {
+  function updateMsg(idx: number, content: string, meta?: MsgMeta) {
     setMessages((prev) => {
-      const copy = [...prev];
-      copy[index] = { role: "assistant", content };
-      return copy;
+      const c = [...prev];
+      c[idx] = { ...c[idx], content, meta: meta || c[idx].meta };
+      return c;
     });
+  }
+
+  function maybeCreateReminder(userText: string) {
+    const parsed = parseReminderFromMessage(userText);
+    if (!parsed) return;
+    addEvent(parsed);
+    const when = relativeLabel(parsed.date);
+    const at = parsed.time ? " · " + formatTime(parsed.time) : "";
+    setReminderHint(`Reminder set — ${parsed.title} (${when}${at})`);
+    setTimeout(() => setReminderHint(""), 8000);
   }
 
   async function extractMemory() {
@@ -121,13 +175,11 @@ export default function ChatClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversationId: convId }),
       }).then((x) => x.json());
-      if (r.saved && r.saved.length > 0) {
-        setMemHint(`🧠 Remembered: ${r.saved.join(" · ")}`);
+      if (r.saved?.length) {
+        setMemHint(`Remembered: ${r.saved.join(" · ")}`);
         setTimeout(() => setMemHint(""), 6000);
       }
-    } catch {
-      /* memory is best-effort */
-    }
+    } catch {}
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -144,6 +196,18 @@ export default function ChatClient({
     router.push("/");
   }
 
+  function toggleThinking() {
+    const next = !thinking;
+    setThinking(next);
+    localStorage.setItem("zeroarc.thinking", String(next));
+  }
+
+  function formatDuration(ms: number): string {
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+    return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+  }
+
   return (
     <div className="chat-wrap">
       <div className="chat-header">
@@ -152,7 +216,7 @@ export default function ChatClient({
           onClick={toggle}
           aria-label="Open sidebar"
         >
-          ☰
+          <Menu size={18} />
         </button>
         <strong
           style={{
@@ -170,14 +234,23 @@ export default function ChatClient({
           onChange={(e) => setModel(e.target.value)}
           style={{ width: "auto", padding: "6px 8px", fontSize: 13 }}
         >
-          <option value="deepseek-chat">chat</option>
-          <option value="deepseek-reasoner">reasoner</option>
+          <option value="deepseek-chat">DeepSeek V3</option>
+          <option value="deepseek-reasoner">DeepSeek R1</option>
         </select>
+        <label className="think-toggle" title="Thinking mode">
+          <span className="think-label">Think</span>
+          <span
+            className={`think-track${thinking ? " on" : ""}`}
+            onClick={toggleThinking}
+          >
+            <span className="think-knob" />
+          </span>
+        </label>
         {convId && (
           <button
             className="btn danger"
             onClick={deleteChat}
-            style={{ padding: "6px 10px" }}
+            style={{ padding: "6px 10px", fontSize: 13 }}
           >
             Delete
           </button>
@@ -188,7 +261,7 @@ export default function ChatClient({
         <div className="chat-inner">
           {messages.length === 0 && (
             <p className="muted" style={{ textAlign: "center", marginTop: 40 }}>
-              Say hi 👋 — ZeroArc remembers what matters across chats.
+              Say hi — ZeroArc remembers what matters across chats.
             </p>
           )}
           {messages.map((m, i) => (
@@ -199,11 +272,25 @@ export default function ChatClient({
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
                       {m.content}
                     </ReactMarkdown>
+                  ) : busy && i === messages.length - 1 ? (
+                    <span className="thinking-dots">
+                      <span>.</span>
+                      <span>.</span>
+                      <span>.</span>
+                    </span>
                   ) : (
                     <span className="muted">…</span>
                   )
                 ) : (
                   m.content
+                )}
+                {m.meta && m.role === "assistant" && m.content && (
+                  <div className="msg-meta">
+                    {m.meta.model} · {m.meta.estimated ? "~" : ""}
+                    {m.meta.tokens} tokens ·{" "}
+                    {m.meta.durationMs ? formatDuration(m.meta.durationMs) : ""}
+                    {m.meta.timestamp ? ` · ${m.meta.timestamp}` : ""}
+                  </div>
                 )}
               </div>
             </div>
@@ -211,6 +298,11 @@ export default function ChatClient({
         </div>
       </div>
 
+      {reminderHint && (
+        <div className="memhint reminder-hint">
+          <Bell size={14} /> {reminderHint}
+        </div>
+      )}
       {memHint && <div className="memhint">{memHint}</div>}
 
       <div className="composer">

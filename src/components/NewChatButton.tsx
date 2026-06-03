@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { MessageSquarePlus } from "lucide-react";
 
 export default function NewChatButton({
   variant = "button",
@@ -26,7 +27,10 @@ export default function NewChatButton({
         disabled={loading}
         style={{ textAlign: "left" }}
       >
-        <div className="big">{loading ? "Starting…" : "💬 New Chat"}</div>
+        <div className="big">
+          <MessageSquarePlus />
+          {loading ? "Starting…" : "New Chat"}
+        </div>
         <div className="small">Talk to your AI — it remembers you</div>
       </button>
     );

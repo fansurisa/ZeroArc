@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { FileText, ChevronLeft } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 
 type Doc = {
@@ -127,12 +128,14 @@ export default function DocsPage() {
         <div className="row">
           <ThemeToggle />
           <Link href="/" className="pill">
-            ← Home
+            <ChevronLeft size={15} /> Home
           </Link>
         </div>
       </div>
 
-      <h2>📄 Documents</h2>
+      <h2 className="page-title">
+        <FileText /> Documents
+      </h2>
       <p className="sub">
         Upload your files, then ask questions about them. Answers cite the exact source — with the
         file path, a View link, and an Open-on-PC button. Everything stays on your PC.
@@ -234,7 +237,9 @@ export default function DocsPage() {
         docs.map((d) => (
           <div key={d.id} className="doc-item">
             <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="title">📄 {d.filename}</span>
+              <span className="title doc-title">
+                <FileText size={15} /> {d.filename}
+              </span>
               <span className="meta">
                 {d.pages} page(s) · {fmtSize(d.size)}
               </span>

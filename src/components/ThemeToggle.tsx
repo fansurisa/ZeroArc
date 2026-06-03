@@ -1,27 +1,30 @@
-'use client';
+"use client";
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState } from "react";
+import { Sun, Moon } from "lucide-react";
+import { useSidebar } from "./SidebarContext";
 
-type Theme = 'light' | 'dark';
+type Theme = "light" | "dark";
 
 function getSystemTheme(): Theme {
-  if (typeof window === 'undefined') return 'light';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  if (typeof window === "undefined") return "light";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
 }
-
 function getStoredTheme(): Theme | null {
-  if (typeof window === 'undefined') return null;
-  const stored = localStorage.getItem('theme');
-  if (stored === 'light' || stored === 'dark') return stored;
+  if (typeof window === "undefined") return null;
+  const stored = localStorage.getItem("theme");
+  if (stored === "light" || stored === "dark") return stored;
   return null;
 }
-
 function applyTheme(theme: Theme) {
-  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.setAttribute("data-theme", theme);
 }
 
 export default function ThemeToggle() {
-  const [theme, setTheme] = useState<Theme>('light');
+  const { collapsed } = useSidebar();
+  const [theme, setTheme] = useState<Theme>("light");
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -32,20 +35,28 @@ export default function ThemeToggle() {
   }, []);
 
   function toggle() {
-    const next: Theme = theme === 'light' ? 'dark' : 'light';
+    const next: Theme = theme === "light" ? "dark" : "light";
     setTheme(next);
     applyTheme(next);
-    localStorage.setItem('theme', next);
+    localStorage.setItem("theme", next);
   }
 
-  // Avoid hydration mismatch by rendering a placeholder until mounted
-  if (!mounted) {
-    return <button className="theme-toggle" aria-label="Toggle theme">☀</button>;
-  }
+  const isDark = mounted && theme === "dark";
+  const label = collapsed ? "" : isDark ? "Dark" : "Light";
 
   return (
-    <button className="theme-toggle" onClick={toggle} aria-label="Toggle theme">
-      {theme === 'light' ? '☀' : '☾'}
+    <button
+      className={`sidebar-nav-item${collapsed ? " icon-only" : ""}`}
+      onClick={toggle}
+      aria-label="Toggle theme"
+      title={`Theme: ${!mounted ? "light" : theme}`}
+    >
+      {isDark ? (
+        <Moon className="sni-icon" />
+      ) : (
+        <Sun className="sni-icon" />
+      )}
+      <span className="sni-label">{label}</span>
     </button>
   );
 }

@@ -1,7 +1,16 @@
 import type { Metadata, Viewport } from "next";
+import dynamic from "next/dynamic";
 import "./globals.css";
 import { SidebarProvider } from "@/components/SidebarContext";
 import Sidebar from "@/components/Sidebar";
+import SplashScreen from "@/components/SplashScreen";
+
+const GlobalSearch = dynamic(() => import("@/components/GlobalSearch"), {
+  ssr: false,
+});
+const GlobalShortcuts = dynamic(() => import("@/components/GlobalShortcuts"), {
+  ssr: false,
+});
 
 export const metadata: Metadata = {
   title: "ZeroArc",
@@ -22,7 +31,6 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        {/* Prevent flash of wrong theme by applying before paint */}
         <script
           dangerouslySetInnerHTML={{
             __html: `
@@ -39,10 +47,13 @@ export default function RootLayout({
       </head>
       <body>
         <SidebarProvider>
+          <SplashScreen />
           <div className="app-shell">
             <Sidebar />
             <main className="main-content">{children}</main>
           </div>
+          <GlobalSearch />
+          <GlobalShortcuts />
         </SidebarProvider>
       </body>
     </html>

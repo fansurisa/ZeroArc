@@ -1,6 +1,6 @@
-import { DatabaseSync } from 'node:sqlite';
-import path from 'path';
-import fs from 'fs';
+import { DatabaseSync } from "node:sqlite";
+import path from "path";
+import fs from "fs";
 
 // Keep a single DB connection alive across Next.js hot-reloads in dev.
 declare global {
@@ -9,12 +9,12 @@ declare global {
 }
 
 function createDb(): DatabaseSync {
-  const dataDir = path.join(process.cwd(), 'data');
+  const dataDir = path.join(process.cwd(), "data");
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 
-  const database = new DatabaseSync(path.join(dataDir, 'zeroarc.db'));
-  database.exec('PRAGMA journal_mode = WAL;');
-  database.exec('PRAGMA busy_timeout = 5000;');
+  const database = new DatabaseSync(path.join(dataDir, "zeroarc.db"));
+  database.exec("PRAGMA journal_mode = WAL;");
+  database.exec("PRAGMA busy_timeout = 5000;");
 
   database.exec(`
     CREATE TABLE IF NOT EXISTS settings (
@@ -34,6 +34,7 @@ function createDb(): DatabaseSync {
       conversation_id INTEGER NOT NULL,
       role            TEXT NOT NULL,
       content         TEXT NOT NULL,
+      meta            TEXT,
       created_at      INTEGER NOT NULL
     );
 
@@ -65,6 +66,10 @@ function createDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(document_id);
   `);
 
+  // Migration: add meta column if missing
+  try { database.exec("ALTER TABLE messages ADD COLUMN meta TEXT"); } catch {}
+
+
   return database;
 }
 
@@ -81,7 +86,7 @@ const db = new Proxy({} as DatabaseSync, {
   get(_target, prop: string) {
     const real = getDb() as unknown as Record<string, unknown>;
     const value = real[prop];
-    return typeof value === 'function' ? value.bind(real) : value;
+    return typeof value === "function" ? value.bind(real) : value;
   },
 });
 
@@ -89,15 +94,15 @@ export default db;
 
 // ---- Settings helpers -------------------------------------------------------
 export function getSetting(key: string): string | null {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-    | { value: string }
-    | undefined;
+  const row = db
+    .prepare("SELECT value FROM settings WHERE key = ?")
+    .get(key) as { value: string } | undefined;
   return row?.value ?? null;
 }
 
 export function setSetting(key: string, value: string): void {
   db.prepare(
     `INSERT INTO settings (key, value) VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   ).run(key, value);
 }

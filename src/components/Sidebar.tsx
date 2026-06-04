@@ -4,7 +4,6 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useEffect, useState, useRef } from "react";
 import {
-  Sparkles,
   MessageSquarePlus,
   NotebookPen,
   CalendarDays,
@@ -12,7 +11,10 @@ import {
   Settings,
   PanelLeftClose,
   Menu,
+  Type,
 } from "lucide-react";
+import { useDisplaySettings } from "./DisplaySettingsContext";
+import { Skeleton } from "./Skeleton";
 import ThemeToggle from "./ThemeToggle";
 import { useSidebar } from "./SidebarContext";
 
@@ -23,6 +25,7 @@ export default function Sidebar() {
   const pathname = usePathname();
   const { collapsed, toggle, setCollapsed } = useSidebar();
   const [chats, setChats] = useState<Conv[]>([]);
+  const [loading, setLoading] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{
     id: number;
     x: number;
@@ -31,11 +34,15 @@ export default function Sidebar() {
   const [renaming, setRenaming] = useState<number | null>(null);
   const [renameVal, setRenameVal] = useState("");
   const renameRef = useRef<HTMLInputElement>(null);
+  const [aaOpen, setAaOpen] = useState(false);
+  const [aaPos, setAaPos]   = useState<{ x: number; y: number } | null>(null);
+  const aaPanelRef = useRef<HTMLDivElement>(null);
+  const { s, set, reset } = useDisplaySettings();
 
   useEffect(() => {
     fetch("/api/conversations")
       .then((r) => r.json())
-      .then(setChats)
+      .then(r => { setChats(r); setLoading(false); try { localStorage.setItem("zeroarc.cachedChats", JSON.stringify(r)); } catch {} })
       .catch(() => {});
   }, [pathname]);
 
@@ -63,6 +70,26 @@ export default function Sidebar() {
       document.removeEventListener("keydown", close);
     };
   }, [ctxMenu]);
+
+  useEffect(() => {
+    if (!aaOpen) return;
+    function close(e: MouseEvent) {
+      if (aaPanelRef.current && !aaPanelRef.current.contains(e.target as Node)) {
+        setAaOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [aaOpen]);
+
+  function toggleAa(e: React.MouseEvent) {
+    if (aaOpen) { setAaOpen(false); return; }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const panelH = 440; // approximate panel height
+    const y = Math.min(rect.top, window.innerHeight - panelH - 12);
+    setAaPos({ x: rect.right + 8, y: Math.max(8, y) });
+    setAaOpen(true);
+  }
 
   function newChat() {
     router.push("/chat/new");
@@ -127,13 +154,9 @@ export default function Sidebar() {
         <div className="sidebar-overlay" onClick={() => setCollapsed(true)} />
       )}
       <aside className={`sidebar${collapsed ? " collapsed" : ""}`}>
-        {/* Toggle + brand */}
         <div className="sidebar-top">
           {!collapsed && (
             <Link href="/" className="brand" onClick={() => setCollapsed(true)}>
-              <span className="brand-mark">
-                <Sparkles size={20} strokeWidth={2} />
-              </span>
               <span className="brand-text">ZeroArc</span>
             </Link>
           )}
@@ -146,7 +169,6 @@ export default function Sidebar() {
           </button>
         </div>
 
-        {/* New Chat */}
         <button
           className={`sidebar-new-btn${collapsed ? " icon-only" : ""}`}
           onClick={newChat}
@@ -156,7 +178,6 @@ export default function Sidebar() {
           {!collapsed && <span>New Chat</span>}
         </button>
 
-        {/* Chat history — only when expanded */}
         {!collapsed && (
           <nav className="sidebar-chats">
             {chats.length === 0 && (
@@ -194,10 +215,8 @@ export default function Sidebar() {
           </nav>
         )}
 
-        {/* Spacer pushes bottom nav down when collapsed (no chat history) */}
         {collapsed && <div className="sidebar-spacer" />}
 
-        {/* Bottom nav */}
         <nav className="sidebar-nav">
           <Link
             href="/daily-notes"
@@ -235,11 +254,66 @@ export default function Sidebar() {
             <Settings size={collapsed ? 20 : 18} />
             {!collapsed && <span className="sni-label">Settings</span>}
           </Link>
+          <button
+            className={`sidebar-nav-item${collapsed ? " icon-only" : ""}${aaOpen ? " active" : ""}`}
+            onClick={toggleAa}
+            title="Display settings"
+          >
+            <Type size={collapsed ? 20 : 18} />
+            {!collapsed && <span className="sni-label">Display</span>}
+          </button>
           <ThemeToggle />
         </nav>
       </aside>
 
-      {/* Context menu */}
+      {aaOpen && aaPos && (
+        <div
+          ref={aaPanelRef}
+          className="display-panel"
+          style={{ left: aaPos.x, top: aaPos.y }}
+          onMouseDown={e => e.stopPropagation()}
+        >
+          <div className="dp-title">Display</div>
+
+          {/* Density */}
+          <div className="dp-section">
+            <div className="dp-label"><span>Density</span></div>
+            <div className="dp-pills">
+              {(["Comfortable", "Normal", "Dense"] as const).map((label, i) => (
+                <button
+                  key={label}
+                  className={`dp-pill${s.density === i ? " active" : ""}`}
+                  onClick={() => set("density", i)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Width */}
+          <div className="dp-section">
+            <div className="dp-label"><span>Chat width</span></div>
+            <div className="dp-pills">
+              {(["Wide", "Normal", "Narrow"] as const).map(label => {
+                const val = label.toLowerCase() as "wide" | "normal" | "narrow";
+                return (
+                  <button
+                    key={label}
+                    className={`dp-pill${s.width === val ? " active" : ""}`}
+                    onClick={() => set("width", val)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <button className="dp-reset" onClick={reset}>Reset to defaults</button>
+        </div>
+      )}
+
       {ctxMenu && (
         <div className="ctx-overlay" onClick={() => setCtxMenu(null)}>
           <div

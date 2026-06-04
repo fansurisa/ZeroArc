@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
-  const { conversationId, message, model } = await req.json();
+  const { conversationId, message, model, meta } = await req.json();
   let convId: number = Number(conversationId) || 0;
   const text = String(message || "").trim();
 
@@ -119,8 +119,8 @@ export async function POST(req: NextRequest) {
         // Persist the assistant reply + bump the conversation timestamp.
         if (full.trim()) {
           db.prepare(
-            "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-          ).run(convId, "assistant", full, Date.now());
+            "INSERT INTO messages (conversation_id, role, content, meta, created_at) VALUES (?, ?, ?, ?, ?)",
+          ).run(convId, "assistant", full, meta ? JSON.stringify(meta) : null, Date.now());
         }
         db.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?").run(
           Date.now(),

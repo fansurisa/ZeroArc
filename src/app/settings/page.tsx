@@ -11,6 +11,12 @@ export default function SettingsPage() {
   const [displayName, setDisplayName] = useState("");
   const [saved, setSaved] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [density, setDensity] = useState(() => { if (typeof window !== "undefined") return localStorage.getItem("zeroarc_message_density") || "compact"; return "compact"; });
+  const [shiftEnter, setShiftEnter] = useState(() => {
+    if (typeof window !== "undefined")
+      return localStorage.getItem("zeroarc_send_shift_enter") === "true";
+    return false;
+  });
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     msg: string;
@@ -27,6 +33,12 @@ export default function SettingsPage() {
         setDisplayName(s.displayName);
       });
   }, []);
+
+  function setDensityAndSave(v: string) { setDensity(v); localStorage.setItem("zeroarc_message_density", v); }
+  function toggleShiftEnter(v: boolean) {
+    setShiftEnter(v);
+    localStorage.setItem("zeroarc_send_shift_enter", String(v));
+  }
 
   async function save() {
     await fetch("/api/settings", {
@@ -79,13 +91,13 @@ export default function SettingsPage() {
         >
           platform.deepseek.com
         </a>
-        . Stored only on this PC — never sent to your phone.
+        . Stored only on this PC.
       </p>
 
-      <label>Your name (for the greeting)</label>
+      <label>Your name</label>
       <input
         className="input"
-        placeholder="e.g. Fan"
+        placeholder="e.g. Suri"
         value={displayName}
         onChange={(e) => setDisplayName(e.target.value)}
       />
@@ -108,6 +120,33 @@ export default function SettingsPage() {
         value={systemPrompt}
         onChange={(e) => setSystemPrompt(e.target.value)}
       />
+
+      {/* Message density */}
+      <label>Message Density</label>
+      <select value={density} onChange={(e) => setDensityAndSave(e.target.value)}>
+        <option value="compact">Compact (default)</option>
+        <option value="comfortable">Comfortable</option>
+        <option value="dense">Dense</option>
+      </select>
+      <p className="note muted" style={{ marginTop: 4 }}>Controls chat message spacing and height.</p>
+
+      {/* Send behavior toggle */}
+      <div className="settings-toggle-row">
+        <div>
+          <div className="settings-toggle-label">Send with Shift+Enter</div>
+          <div className="settings-toggle-desc">
+            Shift+Enter sends message. Enter adds a new line.
+          </div>
+        </div>
+        <label className="think-toggle" style={{ cursor: "pointer" }}>
+          <span
+            className={`think-track${shiftEnter ? " on" : ""}`}
+            onClick={() => toggleShiftEnter(!shiftEnter)}
+          >
+            <span className="think-knob" />
+          </span>
+        </label>
+      </div>
 
       <div className="row" style={{ marginTop: 18 }}>
         <button className="btn" onClick={save}>

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import dynamic from "next/dynamic";
 import "./globals.css";
 import { SidebarProvider } from "@/components/SidebarContext";
+import { DisplaySettingsProvider } from "@/components/DisplaySettingsContext";
 import Sidebar from "@/components/Sidebar";
 import SplashScreen from "@/components/SplashScreen";
 
@@ -46,15 +47,17 @@ export default function RootLayout({
         />
       </head>
       <body>
-        <SidebarProvider>
-          <SplashScreen />
-          <div className="app-shell">
-            <Sidebar />
-            <main className="main-content">{children}</main>
-          </div>
-          <GlobalSearch />
-          <GlobalShortcuts />
-        </SidebarProvider>
+        <DisplaySettingsProvider>
+          <SidebarProvider>
+            <SplashScreen />
+            <div className="app-shell">
+              <Sidebar />
+              <main className="main-content">{children}</main>
+            </div>
+            <GlobalSearch />
+            <GlobalShortcuts />
+          </SidebarProvider>
+        </DisplaySettingsProvider>
       </body>
     </html>
   );

@@ -4,7 +4,8 @@
 
 ZeroArc is a self-hosted personal AI hub. It's a single Next.js app that turns your PC into a private AI server you can reach from any device on your home Wi-Fi — your laptop, your tablet, your phone. Nothing except your prompts ever leaves your machine.
 
-> **Live screenshot / demo placeholder** — add a screenshot of the dashboard or chat UI here.
+<img width="1808" height="1019" alt="image" src="https://github.com/user-attachments/assets/a0f394da-0748-4e8c-99d4-a43f3d443e28" />
+<img width="1813" height="1018" alt="image" src="https://github.com/user-attachments/assets/6d876e9b-20af-4817-823c-f8eef9d82149" />
 
 ---
 

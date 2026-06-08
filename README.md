@@ -71,8 +71,8 @@ ZeroArc is a self-hosted personal AI hub. It's a single Next.js app that turns y
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/fansurisa/zeroarc.git
-cd zeroarc
+git clone https://github.com/fansurisa/ZeroArc.git
+cd ZeroArc
 
 # 2. Install dependencies
 npm install

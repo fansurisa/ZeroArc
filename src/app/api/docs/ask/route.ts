@@ -1,14 +1,15 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { searchChunks } from '@/lib/rag';
-import { deepseekComplete, ChatMessage } from '@/lib/deepseek';
+import { NextRequest, NextResponse } from "next/server";
+import { searchChunks } from "@/lib/rag";
+import { deepseekComplete, ChatMessage } from "@/lib/deepseek";
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   const { question, documentId } = await req.json();
-  const q = String(question || '').trim();
-  if (!q) return NextResponse.json({ error: 'Empty question.' }, { status: 400 });
+  const q = String(question || "").trim();
+  if (!q)
+    return NextResponse.json({ error: "Empty question." }, { status: 400 });
 
   const hits = searchChunks(q, documentId ? Number(documentId) : undefined, 5);
 
@@ -26,30 +27,30 @@ export async function POST(req: NextRequest) {
       const where = h.page != null ? `${h.filename}, p.${h.page}` : h.filename;
       return `[Source ${i + 1}: ${where}]\n${h.content}`;
     })
-    .join('\n\n---\n\n');
+    .join("\n\n---\n\n");
 
   const messages: ChatMessage[] = [
     {
-      role: 'system',
+      role: "system",
       content:
-        'You answer questions using ONLY the provided sources from the user\'s documents. ' +
-        'Cite the sources you use inline like [Source 1]. ' +
-        'If the answer is not contained in the sources, say you could not find it in the documents. ' +
-        'Be concise and accurate.',
+        "You answer questions using ONLY the provided sources from the user's documents. " +
+        "Cite the sources you use inline like [Source 1]. " +
+        "If the answer is not contained in the sources, say you could not find it in the documents. " +
+        "Be concise and accurate.",
     },
     {
-      role: 'user',
+      role: "user",
       content: `Sources:\n\n${context}\n\n---\n\nQuestion: ${q}`,
     },
   ];
 
-  let answer = '';
+  let answer = "";
   try {
-    answer = await deepseekComplete(messages, 'deepseek-chat');
+    answer = await deepseekComplete(messages);
   } catch (e: any) {
     const msg =
-      e?.message === 'NO_API_KEY'
-        ? 'No API key saved. Open Settings first.'
+      e?.message === "NO_API_KEY"
+        ? "No API key saved. Open Settings first."
         : String(e?.message || e);
     return NextResponse.json({ error: msg }, { status: 400 });
   }
@@ -60,7 +61,7 @@ export async function POST(req: NextRequest) {
     filename: h.filename,
     page: h.page,
     stored_path: h.stored_path,
-    snippet: h.content.length > 320 ? h.content.slice(0, 320) + '…' : h.content,
+    snippet: h.content.length > 320 ? h.content.slice(0, 320) + "…" : h.content,
   }));
 
   return NextResponse.json({ answer, sources });

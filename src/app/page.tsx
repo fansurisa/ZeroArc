@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Brain, KeyRound } from "lucide-react";
+import { Brain, KeyRound, MessageSquare } from "lucide-react";
 import db, { getSetting } from "@/lib/db";
 import NewChatButton from "@/components/NewChatButton";
 import DailyNotesPreviewCard from "@/components/daily-notes/DailyNotesPreviewCard";
@@ -22,6 +22,11 @@ export default function Dashboard() {
   const memCount = (
     db.prepare("SELECT COUNT(*) c FROM memories").get() as { c: number }
   ).c;
+  const recentChats = db
+    .prepare(
+      "SELECT id, title FROM conversations ORDER BY updated_at DESC LIMIT 15",
+    )
+    .all() as { id: number; title: string }[];
 
   return (
     <div className="container home">
@@ -70,6 +75,20 @@ export default function Dashboard() {
       <div className="animate-enter delay-3">
         <DailyNotesPreviewCard />
       </div>
+
+      {recentChats.length > 0 && (
+        <div className="home-chats animate-enter delay-3">
+          <h3 className="home-section-title">Recent chats</h3>
+          <div className="home-chats-list">
+            {recentChats.map((c) => (
+              <Link key={c.id} href={`/chat/${c.id}`} className="home-chat-row">
+                <MessageSquare size={15} />
+                <span>{c.title}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

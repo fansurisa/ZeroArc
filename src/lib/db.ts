@@ -39,10 +39,16 @@ function createDb(): DatabaseSync {
     );
 
     -- Smart memory: durable facts about the user, learned across chats.
+    -- kind: 'temporary' (short-lived facts, tasks, reminders) or 'fundamental' (stable identity/prefs).
+    -- status: 'active' | 'expired' | 'completed'.
     CREATE TABLE IF NOT EXISTS memories (
-      id         INTEGER PRIMARY KEY AUTOINCREMENT,
-      content    TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      content      TEXT NOT NULL UNIQUE,
+      kind         TEXT NOT NULL DEFAULT 'fundamental',
+      expires_at   INTEGER,
+      status       TEXT NOT NULL DEFAULT 'active',
+      completed_at INTEGER,
+      created_at   INTEGER NOT NULL
     );
 
     -- RAG: uploaded documents and their indexed text chunks.
@@ -64,11 +70,47 @@ function createDb(): DatabaseSync {
       content     TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(document_id);
+
+    -- Calendar: reminders / events / tasks (formerly browser localStorage).
+    CREATE TABLE IF NOT EXISTS events (
+      id          TEXT PRIMARY KEY,
+      title       TEXT NOT NULL,
+      description TEXT,
+      date        TEXT NOT NULL,   -- YYYY-MM-DD (local)
+      time        TEXT,            -- HH:mm (24h)
+      type        TEXT NOT NULL,   -- reminder | event | task
+      source      TEXT,            -- chat | manual | daily-notes
+      chat_id     INTEGER,
+      message_id  INTEGER,
+      completed   INTEGER NOT NULL DEFAULT 0,
+      notified    INTEGER NOT NULL DEFAULT 0,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_events_date ON events(date);
   `);
 
   // Migration: add meta column if missing
-  try { database.exec("ALTER TABLE messages ADD COLUMN meta TEXT"); } catch {}
+  try {
+    database.exec("ALTER TABLE messages ADD COLUMN meta TEXT");
+  } catch {}
 
+  // Migration: memory lifecycle columns
+  try {
+    database.exec(
+      "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'fundamental'",
+    );
+  } catch {}
+  try {
+    database.exec("ALTER TABLE memories ADD COLUMN expires_at INTEGER");
+  } catch {}
+  try {
+    database.exec(
+      "ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+    );
+  } catch {}
+  try {
+    database.exec("ALTER TABLE memories ADD COLUMN completed_at INTEGER");
+  } catch {}
 
   return database;
 }

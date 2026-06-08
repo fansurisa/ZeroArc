@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import db, { getSetting } from "@/lib/db";
 import ChatClient from "@/components/ChatClient";
+import { DEFAULT_MODEL } from "@/lib/models";
 
 export const dynamic = "force-dynamic";
 
@@ -13,9 +14,10 @@ export default function ChatPage({ params }: { params: { id: string } }) {
 
   const rows = db
     .prepare(
-      "SELECT role, content, meta FROM messages WHERE conversation_id = ? ORDER BY id ASC",
+      "SELECT id, role, content, meta FROM messages WHERE conversation_id = ? ORDER BY id ASC",
     )
     .all(id) as {
+    id: number;
     role: "user" | "assistant";
     content: string;
     meta: string | null;
@@ -27,10 +29,10 @@ export default function ChatPage({ params }: { params: { id: string } }) {
         meta = JSON.parse(m.meta);
       } catch {}
     }
-    return { role: m.role, content: m.content, meta };
+    return { id: m.id, role: m.role, content: m.content, meta };
   });
 
-  const defaultModel = getSetting("default_model") || "deepseek-chat";
+  const defaultModel = getSetting("default_model") || DEFAULT_MODEL;
 
   return (
     <ChatClient

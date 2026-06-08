@@ -1,28 +1,71 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Menu, Bell, ThumbsUp, ThumbsDown, RotateCcw, Scissors, Briefcase, Copy, Check } from "lucide-react";
+import {
+  Menu,
+  ThumbsUp,
+  ThumbsDown,
+  RotateCcw,
+  Scissors,
+  Briefcase,
+  Copy,
+  Check,
+  Trash2,
+  CalendarCheck,
+  ArrowUpRight,
+  Reply,
+} from "lucide-react";
 import { useSidebar } from "@/components/SidebarContext";
 import { useDisplaySettings } from "@/components/DisplaySettingsContext";
+import ReplyPreview, {
+  type ReplyContext,
+  buildReplyPreview,
+} from "@/components/ReplyPreview";
 import {
   parseReminderFromMessage,
   addEvent,
+  getEvents,
   relativeLabel,
   formatTime,
+  EventType,
+  EVENTS_CHANGED,
 } from "@/lib/calendar";
+import {
+  getModelLabel,
+  supportsThinking,
+  logModelSelection,
+  logAiRequest,
+  getAllModels,
+  findModel,
+  getModelBadges,
+  mergeDynamicModels,
+} from "@/lib/models";
+import { detectReportIntent, buildReportContext } from "@/lib/report-detector";
+import { getDailyNotesByDateRange } from "@/lib/daily-notes";
 
 type MsgMeta = {
   model?: string;
+  modelId?: string;
+  apiName?: string;
+  thinking?: boolean;
+  costTier?: string;
+  requestedModelId?: string;
+  usedModelId?: string;
+  fallbackReason?: string;
   tokens?: number;
   estimated?: boolean;
   durationMs?: number;
   timestamp?: string;
+  createdAt?: number;
+  replyContext?: ReplyContext;
 };
 
 type Msg = {
+  id?: number;
   role: "user" | "assistant";
   content: string;
   meta?: MsgMeta;
@@ -46,19 +89,232 @@ export default function ChatClient({
   const [messages, setMessages] = useState<Msg[]>(initialMessages);
   const [input, setInput] = useState("");
   const [model, setModel] = useState(defaultModel);
+  const [modelOpen, setModelOpen] = useState(false);
+  const modelPickerRef = useRef<HTMLDivElement>(null);
   const { s: display } = useDisplaySettings();
   const [thinking, setThinking] = useState(() => {
     if (typeof window !== "undefined")
       return localStorage.getItem("zeroarc.thinking") === "true";
     return false;
   });
+
+  // Persist model selection across page navigations within the same tab
+  useEffect(() => {
+    localStorage.setItem("zeroarc.model", model);
+  }, [model]);
+
+  // Restore model on mount if not explicitly provided
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const stored = localStorage.getItem("zeroarc.model");
+      if (stored && stored !== defaultModel) {
+        // Only override if the stored value is valid and different from default
+        if (stored !== model) {
+          setModel(stored);
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ── Dynamic model discovery ────────────────────────────────────────────
+  // Fetch available models from DeepSeek /models on mount, merge with local
+  // registry. Graceful fallback: if the request fails, local DEEPSEEK_MODELS
+  // are already in getAllModels().
+  useEffect(() => {
+    fetch("/api/models")
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.models?.length) {
+          // Extract model IDs from the API response and merge into local registry
+          const ids = data.models.map((m: { modelId: string }) => m.modelId);
+          mergeDynamicModels(ids);
+          // Force a re-render so the model picker sees updated models
+          setModel((prev) => prev);
+        }
+      })
+      .catch(() => {
+        // Silent fallback — local models are always present
+      });
+  }, []);
+
+  // Close model picker on outside click
+  useEffect(() => {
+    if (!modelOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (
+        modelPickerRef.current &&
+        !modelPickerRef.current.contains(e.target as Node)
+      ) {
+        setModelOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [modelOpen]);
+
   const [busy, setBusy] = useState(false);
-  const [memHint, setMemHint] = useState("");
-  const [reminderHint, setReminderHint] = useState("");
+  const [memHint, setMemHint] = useState<{
+    items: { text: string; kind: string; expires_at: number | null }[];
+  } | null>(null);
+  const [eventToast, setEventToast] = useState<{
+    title: string;
+    type: EventType;
+    when: string;
+    eventId: string;
+  } | null>(null);
+  // Maps an assistant message's DB id → the event it created, so we can render
+  // a persistent "open event" chip on that message (survives reloads, since
+  // events carry messageId in localStorage).
+  const [msgEvents, setMsgEvents] = useState<
+    Record<number, { id: string; title: string; type: EventType }>
+  >({});
   const [reactions, setReactions] = useState<Record<number, "up" | "down">>({});
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const sendCountRef = useRef(0);
+
+  // ── Reply-to-highlight feature ──
+  const [replyContext, setReplyContext] = useState<ReplyContext | null>(null);
+  const [replyTooltip, setReplyTooltip] = useState<{
+    x: number;
+    y: number;
+    messageId: number;
+    selectedText: string;
+  } | null>(null);
+  const replyIgnoreRef = useRef(false);
+
+  /** Walk up from a Selection to find the assistant wrapper + message id. */
+  function getTextSelectionInfo() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const text = sel.toString().trim();
+    if (!text) return null;
+
+    // Start from either anchor or focus node (Element.closest only works on Elements)
+    const anchorEl =
+      sel.anchorNode instanceof Element
+        ? sel.anchorNode
+        : sel.anchorNode?.parentElement;
+    const focusEl =
+      sel.focusNode instanceof Element
+        ? sel.focusNode
+        : sel.focusNode?.parentElement;
+
+    const assistantEl =
+      anchorEl?.closest?.('[data-role="assistant"]') ??
+      focusEl?.closest?.('[data-role="assistant"]');
+    if (!assistantEl) return null;
+
+    const msgId = Number(assistantEl.getAttribute("data-message-id") || "0");
+    if (!msgId) return null;
+
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    return { selectedText: text, messageId: msgId, rect };
+  }
+
+  function positionTooltip(rect: DOMRect): { x: number; y: number } {
+    const tooltipH = 36; // approximate tooltip height
+    const gap = 8;
+    // Center horizontally above the selection
+    let x = rect.left + rect.width / 2;
+    let y = rect.top - tooltipH - gap;
+    // If not enough space above, place below
+    if (y < gap) {
+      y = rect.bottom + gap;
+    }
+    // Clamp to viewport with 12px padding
+    x = Math.min(Math.max(x, 60), window.innerWidth - 60);
+    y = Math.min(Math.max(y, 8), window.innerHeight - tooltipH - 8);
+    return { x, y };
+  }
+
+  const showReplyTooltip = useCallback(() => {
+    if (replyIgnoreRef.current) {
+      replyIgnoreRef.current = false;
+      return;
+    }
+    // rAF so the browser has finalised the selection range
+    requestAnimationFrame(() => {
+      const info = getTextSelectionInfo();
+      if (!info) {
+        setReplyTooltip(null);
+        return;
+      }
+      const pos = positionTooltip(info.rect);
+      setReplyTooltip({
+        x: pos.x,
+        y: pos.y,
+        messageId: info.messageId,
+        selectedText: info.selectedText,
+      });
+    });
+  }, []);
+
+  // Bind to mouseup, pointerup, keyup (for Shift+Arrow selection), and
+  // selectionchange (debounced — only show on final settled selection).
+  const selTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (selTimerRef.current) clearTimeout(selTimerRef.current);
+      selTimerRef.current = setTimeout(showReplyTooltip, 150);
+    };
+    document.addEventListener("mouseup", showReplyTooltip);
+    document.addEventListener("pointerup", showReplyTooltip);
+    document.addEventListener("keyup", onSelectionChange);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      document.removeEventListener("mouseup", showReplyTooltip);
+      document.removeEventListener("pointerup", showReplyTooltip);
+      document.removeEventListener("keyup", onSelectionChange);
+      document.removeEventListener("selectionchange", onSelectionChange);
+      if (selTimerRef.current) clearTimeout(selTimerRef.current);
+    };
+  }, [showReplyTooltip]);
+
+  // Dismiss tooltip on Escape, outside click, scroll, or route change
+  useEffect(() => {
+    if (!replyTooltip) return;
+    const dismiss = () => setReplyTooltip(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismiss();
+    };
+    const onScroll = () => dismiss();
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", (e) => {
+      // Don't dismiss if clicking inside the tooltip
+      const target = e.target as HTMLElement;
+      if (!target.closest(".reply-tooltip")) dismiss();
+    });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    // Also listen on the chat scroll container
+    const chatScroll = scrollRef.current;
+    if (chatScroll)
+      chatScroll.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll);
+      if (chatScroll) chatScroll.removeEventListener("scroll", onScroll);
+    };
+  }, [replyTooltip]);
+
+  function handleReplyClick() {
+    if (!replyTooltip) return;
+    const ctx: ReplyContext = {
+      originalMessageId: replyTooltip.messageId,
+      originalRole: "assistant",
+      selectedText: replyTooltip.selectedText,
+      selectedTextPreview: buildReplyPreview(replyTooltip.selectedText),
+      createdAt: Date.now(),
+    };
+    setReplyContext(ctx);
+    setReplyTooltip(null);
+    replyIgnoreRef.current = true;
+    // Focus composer after a tick
+    setTimeout(() => taRef.current?.focus(), 50);
+  }
 
   function scrollToBottom() {
     requestAnimationFrame(() => {
@@ -69,6 +325,32 @@ export default function ChatClient({
     });
   }
   useEffect(scrollToBottom, [messages]);
+
+  // Keep the per-message event chips in sync with the calendar store, so they
+  // persist across reloads and disappear if the event is deleted.
+  useEffect(() => {
+    function sync() {
+      if (convId == null) {
+        setMsgEvents({});
+        return;
+      }
+      getEvents().then((all) => {
+        const map: Record<
+          number,
+          { id: string; title: string; type: EventType }
+        > = {};
+        for (const e of all) {
+          if (e.chatId === convId && e.messageId != null) {
+            map[e.messageId] = { id: e.id, title: e.title, type: e.type };
+          }
+        }
+        setMsgEvents(map);
+      });
+    }
+    sync();
+    window.addEventListener(EVENTS_CHANGED, sync);
+    return () => window.removeEventListener(EVENTS_CHANGED, sync);
+  }, [convId]);
 
   function autoGrow() {
     const ta = taRef.current;
@@ -81,33 +363,95 @@ export default function ChatClient({
     const text = (overrideText !== undefined ? overrideText : input).trim();
     if (!text || busy) return;
     setBusy(true);
-    setMemHint("");
-    setReminderHint("");
+    setMemHint(null);
     if (overrideText === undefined) {
       setInput("");
       if (taRef.current) taRef.current.style.height = "auto";
     }
 
+    // Capture and clear reply context
+    const currentReplyCtx = replyContext;
+    setReplyContext(null);
+
     const startTime = performance.now();
     const next: Msg[] = [
       ...messages,
-      { role: "user" as const, content: text },
+      {
+        role: "user" as const,
+        content: text,
+        meta: currentReplyCtx ? { replyContext: currentReplyCtx } : undefined,
+      },
       { role: "assistant" as const, content: "" },
     ];
     setMessages(next);
     const aiIdx = next.length - 1;
 
     let acc = "";
+    let effectiveConvId = convId;
+    let assistantMsgId: number | null = null;
+    let succeeded = false;
+    // Only enable thinking for models that support it
+    const effectiveThinking = supportsThinking(model) ? thinking : false;
+    logModelSelection("send", model, effectiveThinking);
+    logAiRequest(model, effectiveThinking);
+    // ── Monthly report: gather Daily Notes context before sending ────────
+    let reportNotes: string | undefined;
+    if (typeof window !== "undefined") {
+      const intent = detectReportIntent(text);
+      if (intent.isReport && intent.startDate && intent.endDate) {
+        const entries = getDailyNotesByDateRange(
+          intent.startDate,
+          intent.endDate,
+        );
+        reportNotes = buildReportContext(
+          entries,
+          intent.monthName || "",
+          intent.year || new Date().getFullYear(),
+        );
+        // Show a brief loading hint in the assistant placeholder
+        const monthLabel = intent.monthName
+          ? `${intent.monthName} ${intent.year}`
+          : `${intent.startDate} – ${intent.endDate}`;
+        const foundMsg =
+          entries.length > 0
+            ? `Found ${entries.length} note entries for ${monthLabel}.`
+            : `No Daily Notes found for ${monthLabel}.`;
+        // Update the empty assistant message with the status
+        setMessages((prev) => {
+          const c = [...prev];
+          if (c[aiIdx]) {
+            c[aiIdx] = {
+              ...c[aiIdx],
+              content: `Reading Daily Notes for ${monthLabel}… ${foundMsg}`,
+            };
+          }
+          return c;
+        });
+      }
+    }
+
     try {
+      const body: Record<string, unknown> = {
+        conversationId: convId,
+        message: text,
+        model,
+        thinking: effectiveThinking,
+      };
+      if (currentReplyCtx) {
+        body.replyContext = currentReplyCtx;
+      }
+      if (reportNotes) {
+        body.reportNotes = reportNotes;
+      }
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId: convId, message: text, model }),
+        body: JSON.stringify(body),
       });
       if (!res.ok || !res.body) {
         const err = await res.text().catch(() => "Failed");
         updateMsg(aiIdx, `⚠ ${err}`, {
-          model,
+          model: getModelLabel(model),
           durationMs: performance.now() - startTime,
         });
         setBusy(false);
@@ -117,9 +461,21 @@ export default function ChatClient({
       const createdId = res.headers.get("X-Conversation-Id");
       if (createdId && !convId) {
         const id = Number(createdId);
+        effectiveConvId = id;
         setConvId(id);
         setTitle(text.length > 50 ? text.slice(0, 50) + "…" : text);
         window.history.replaceState(null, "", `/chat/${id}`);
+      }
+
+      const msgIdHeader = res.headers.get("X-Message-Id");
+      if (msgIdHeader) {
+        assistantMsgId = Number(msgIdHeader);
+        // Tag the in-flight assistant message so its chip can attach.
+        setMessages((prev) => {
+          const c = [...prev];
+          if (c[aiIdx]) c[aiIdx] = { ...c[aiIdx], id: assistantMsgId! };
+          return c;
+        });
       }
 
       const reader = res.body.getReader();
@@ -130,16 +486,25 @@ export default function ChatClient({
         acc += decoder.decode(value, { stream: true });
         updateMsg(aiIdx, acc);
       }
+      succeeded = true;
     } catch {
       updateMsg(aiIdx, `⚠ Connection error`, {
-        model,
+        model: getModelLabel(model),
+        modelId: model,
+        apiName: findModel(model)?.apiName ?? model,
+        thinking: effectiveThinking,
+        costTier: findModel(model)?.costTier,
         durationMs: performance.now() - startTime,
       });
     } finally {
       const duration = performance.now() - startTime;
       const tokens = Math.ceil(acc.length / 4);
       updateMsg(aiIdx, acc || "⚠ No response", {
-        model: model === "deepseek-reasoner" ? "DeepSeek R1" : "DeepSeek V3",
+        model: getModelLabel(model),
+        modelId: model,
+        apiName: findModel(model)?.apiName ?? model,
+        thinking: effectiveThinking,
+        costTier: findModel(model)?.costTier,
         tokens,
         estimated: true,
         durationMs: duration,
@@ -151,8 +516,17 @@ export default function ChatClient({
       });
       setBusy(false);
       router.refresh();
-      if (convId) extractMemory();
-      maybeCreateReminder(text);
+      // Only act on a genuinely successful reply — never create reminders or
+      // burn an extraction call when the request errored or returned nothing.
+      if (succeeded && acc.trim()) {
+        sendCountRef.current += 1;
+        // Memory extraction is a full extra LLM call; throttle to ~every 3rd
+        // turn instead of every message (it reads the last 6 messages anyway).
+        if (effectiveConvId && sendCountRef.current % 3 === 1) {
+          extractMemory(effectiveConvId);
+        }
+        await maybeCreateReminder(text, effectiveConvId, assistantMsgId);
+      }
     }
   }
 
@@ -169,15 +543,23 @@ export default function ChatClient({
 
     const startTime = performance.now();
     let acc = "";
+    const effectiveThinking = supportsThinking(model) ? thinking : false;
+    logModelSelection("regenerate", model, effectiveThinking);
+    logAiRequest(model, effectiveThinking);
     try {
+      const body: Record<string, unknown> = {
+        conversationId: convId,
+        message: userMsg.content,
+        model,
+        thinking: effectiveThinking,
+      };
+      if (userMsg.meta?.replyContext) {
+        body.replyContext = userMsg.meta.replyContext;
+      }
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          conversationId: convId,
-          message: userMsg.content,
-          model,
-        }),
+        body: JSON.stringify(body),
       });
       if (res.ok && res.body) {
         const reader = res.body.getReader();
@@ -189,11 +571,15 @@ export default function ChatClient({
           updateMsg(msgIdx, acc);
         }
       }
-    } catch {}
-    finally {
+    } catch {
+    } finally {
       const duration = performance.now() - startTime;
       updateMsg(msgIdx, acc || "⚠ No response", {
-        model: model === "deepseek-reasoner" ? "DeepSeek R1" : "DeepSeek V3",
+        model: getModelLabel(model),
+        modelId: model,
+        apiName: findModel(model)?.apiName ?? model,
+        thinking: effectiveThinking,
+        costTier: findModel(model)?.costTier,
         tokens: Math.ceil(acc.length / 4),
         estimated: true,
         durationMs: duration,
@@ -229,26 +615,46 @@ export default function ChatClient({
     });
   }
 
-  function maybeCreateReminder(userText: string) {
+  async function maybeCreateReminder(
+    userText: string,
+    chatId: number | null,
+    messageId: number | null,
+  ) {
     const parsed = parseReminderFromMessage(userText);
     if (!parsed) return;
-    addEvent(parsed);
+    // addEvent fires EVENTS_CHANGED, which the sync effect picks up to render
+    // the chip on the matching assistant message.
+    const created = await addEvent({
+      ...parsed,
+      chatId: chatId ?? undefined,
+      messageId: messageId ?? undefined,
+    });
     const when = relativeLabel(parsed.date);
     const at = parsed.time ? " · " + formatTime(parsed.time) : "";
-    setReminderHint(`Reminder set — ${parsed.title} (${when}${at})`);
-    setTimeout(() => setReminderHint(""), 8000);
+    setEventToast({
+      title: parsed.title,
+      type: parsed.type,
+      when: when + at,
+      eventId: created.id,
+    });
+    setTimeout(() => setEventToast(null), 8000);
   }
 
-  async function extractMemory() {
+  async function extractMemory(chatId: number) {
     try {
       const r = await fetch("/api/memory/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId: convId }),
+        body: JSON.stringify({ conversationId: chatId }),
       }).then((x) => x.json());
       if (r.saved?.length) {
-        setMemHint(`Remembered: ${r.saved.join(" · ")}`);
-        setTimeout(() => setMemHint(""), 6000);
+        const items = r.saved.map((s: string, i: number) => ({
+          text: s,
+          kind: r.kinds?.[i] ?? "fundamental",
+          expires_at: r.expiries?.[i] ?? null,
+        }));
+        setMemHint({ items });
+        setTimeout(() => setMemHint(null), 8000);
       }
     } catch {}
   }
@@ -268,6 +674,8 @@ export default function ChatClient({
   }
 
   function toggleThinking() {
+    // Only allow toggling if the current model supports thinking
+    if (!supportsThinking(model)) return;
     const next = !thinking;
     setThinking(next);
     localStorage.setItem("zeroarc.thinking", String(next));
@@ -279,7 +687,11 @@ export default function ChatClient({
     return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
   }
 
-  const widthMap = { wide: "1000px", normal: "760px", narrow: "560px" } as const;
+  const widthMap = {
+    wide: "1000px",
+    normal: "760px",
+    narrow: "560px",
+  } as const;
   const chatStyle = {
     "--chat-max-width": widthMap[display.width],
   } as React.CSSProperties;
@@ -308,14 +720,17 @@ export default function ChatClient({
         </strong>
         {convId && (
           <button
-            className="btn danger"
+            className="btn icon chat-delete-btn"
             onClick={deleteChat}
-            style={{ padding: "6px 10px", fontSize: 13 }}
+            title="Delete chat"
+            aria-label="Delete chat"
           >
-            Delete
+            <Trash2 size={16} />
           </button>
         )}
       </div>
+
+      {busy && <div className="chat-loading-bar" aria-hidden="true" />}
 
       {/* Messages */}
       <div className="chat-scroll" ref={scrollRef}>
@@ -326,13 +741,43 @@ export default function ChatClient({
             </p>
           )}
           {messages.map((m, i) => (
-            <div key={i} className={`msg ${m.role}`}>
+            <div
+              key={i}
+              className={`msg ${m.role}`}
+              data-message-id={m.id}
+              data-role={m.role}
+            >
               <div className="bubble">
+                {/* Quote preview on user messages that have reply context */}
+                {m.role === "user" && m.meta?.replyContext && (
+                  <ReplyPreview
+                    ctx={m.meta.replyContext}
+                    inline
+                    onClick={() => {
+                      const target = document.querySelector(
+                        `[data-message-id="${m.meta!.replyContext!.originalMessageId}"]`,
+                      );
+                      if (target) {
+                        target.scrollIntoView({
+                          behavior: "smooth",
+                          block: "center",
+                        });
+                        target.classList.add("reply-highlight");
+                        setTimeout(
+                          () => target.classList.remove("reply-highlight"),
+                          2000,
+                        );
+                      }
+                    }}
+                  />
+                )}
                 {m.role === "assistant" ? (
                   m.content ? (
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {m.content}
-                    </ReactMarkdown>
+                    <div className="chat-markdown">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {m.content}
+                      </ReactMarkdown>
+                    </div>
                   ) : busy && i === messages.length - 1 ? (
                     <span className="thinking-dots">
                       <span>.</span>
@@ -345,86 +790,241 @@ export default function ChatClient({
                 ) : (
                   m.content
                 )}
+                {m.role === "assistant" &&
+                  m.content &&
+                  m.id != null &&
+                  msgEvents[m.id] && (
+                    <Link
+                      href={`/calendar?event=${msgEvents[m.id]!.id}`}
+                      className="msg-event-chip"
+                      title="Open in calendar"
+                    >
+                      <CalendarCheck size={13} />
+                      <span>
+                        {msgEvents[m.id]!.type === "event"
+                          ? "Event created"
+                          : "Reminder set"}
+                        : {msgEvents[m.id]!.title}
+                      </span>
+                      <ArrowUpRight size={13} className="msg-event-chip-go" />
+                    </Link>
+                  )}
                 {m.meta && m.role === "assistant" && m.content && (
                   <div className="msg-meta">
-                    {m.meta.model} · {m.meta.estimated ? "~" : ""}
-                    {m.meta.tokens} tokens ·{" "}
-                    {m.meta.durationMs ? formatDuration(m.meta.durationMs) : ""}
-                    {m.meta.timestamp ? ` · ${m.meta.timestamp}` : ""}
+                    {(() => {
+                      const parts: string[] = [];
+                      // Model label + API ID
+                      if (m.meta.model) {
+                        parts.push(m.meta.model);
+                        const apiName = m.meta.apiName || m.meta.modelId || "";
+                        if (apiName && apiName !== m.meta.model) {
+                          parts.push(`api: ${apiName}`);
+                        }
+                      }
+                      // Thinking indicator
+                      if (m.meta.thinking) parts.push("Thinking: On");
+                      // Cost tier
+                      if (m.meta.costTier && m.meta.costTier !== "unknown") {
+                        const tierLabel =
+                          m.meta.costTier === "cheap"
+                            ? "💸"
+                            : m.meta.costTier === "medium"
+                              ? "💰"
+                              : m.meta.costTier === "expensive"
+                                ? "🧨"
+                                : "";
+                        if (tierLabel) {
+                          parts.push(
+                            `${tierLabel} ${m.meta.costTier.charAt(0).toUpperCase() + m.meta.costTier.slice(1)}`,
+                          );
+                        }
+                      }
+                      // Fallback warning
+                      if (m.meta.fallbackReason) {
+                        parts.push(`⚠ Fallback: ${m.meta.fallbackReason}`);
+                      }
+                      // Tokens
+                      if (m.meta.tokens != null) {
+                        parts.push(
+                          `${m.meta.estimated ? "~" : ""}${m.meta.tokens.toLocaleString()} tokens`,
+                        );
+                      }
+                      // Duration
+                      if (m.meta.durationMs != null) {
+                        parts.push(formatDuration(m.meta.durationMs));
+                      }
+                      // Timestamp
+                      const ts =
+                        m.meta.createdAt ||
+                        (m.meta.timestamp
+                          ? new Date(m.meta.timestamp).getTime()
+                          : null);
+                      if (ts) {
+                        parts.push(
+                          new Date(ts).toLocaleTimeString("en-US", {
+                            hour: "numeric",
+                            minute: "2-digit",
+                            hour12: true,
+                          }),
+                        );
+                      }
+                      return parts.join(" · ");
+                    })()}
                   </div>
                 )}
               </div>
 
               {/* Action bar — only on completed assistant messages */}
-              {m.role === "assistant" && m.content && !(busy && i === messages.length - 1) && (
-                <div className="msg-actions">
-                  <button
-                    className={`msg-react-btn${reactions[i] === "up" ? " active" : ""}`}
-                    onClick={() => react(i, "up")}
-                    title="Good response"
-                  >
-                    <ThumbsUp size={13} />
-                  </button>
-                  <button
-                    className={`msg-react-btn${reactions[i] === "down" ? " active" : ""}`}
-                    onClick={() => react(i, "down")}
-                    title="Bad response"
-                  >
-                    <ThumbsDown size={13} />
-                  </button>
-                  <div className="msg-actions-divider" />
-                  <button
-                    className="msg-action-btn"
-                    onClick={() => copyMsg(m.content, i)}
-                    title="Copy"
-                  >
-                    {copiedIdx === i ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedIdx === i ? "Copied" : "Copy"}</span>
-                  </button>
-                  <button
-                    className="msg-action-btn"
-                    onClick={() => regenerate(i)}
-                    disabled={busy}
-                    title="Regenerate"
-                  >
-                    <RotateCcw size={12} />
-                    <span>Retry</span>
-                  </button>
-                  <button
-                    className="msg-action-btn"
-                    onClick={() => send("Please shorten your previous response to be more concise, keeping only the key points.")}
-                    disabled={busy}
-                    title="Shorten"
-                  >
-                    <Scissors size={12} />
-                    <span>Shorten</span>
-                  </button>
-                  <button
-                    className="msg-action-btn"
-                    onClick={() => send("Please rewrite your previous response in a more professional, formal tone.")}
-                    disabled={busy}
-                    title="Professional"
-                  >
-                    <Briefcase size={12} />
-                    <span>Professional</span>
-                  </button>
-                </div>
-              )}
+              {m.role === "assistant" &&
+                m.content &&
+                !(busy && i === messages.length - 1) && (
+                  <div className="msg-actions">
+                    <button
+                      className={`msg-react-btn${reactions[i] === "up" ? " active" : ""}`}
+                      onClick={() => react(i, "up")}
+                      title="Good response"
+                    >
+                      <ThumbsUp size={13} />
+                    </button>
+                    <button
+                      className={`msg-react-btn${reactions[i] === "down" ? " active" : ""}`}
+                      onClick={() => react(i, "down")}
+                      title="Bad response"
+                    >
+                      <ThumbsDown size={13} />
+                    </button>
+                    <div className="msg-actions-divider" />
+                    <button
+                      className="msg-action-btn"
+                      onClick={() => copyMsg(m.content, i)}
+                      title="Copy"
+                    >
+                      {copiedIdx === i ? (
+                        <Check size={12} />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                      <span>{copiedIdx === i ? "Copied" : "Copy"}</span>
+                    </button>
+                    <button
+                      className="msg-action-btn"
+                      onClick={() => regenerate(i)}
+                      disabled={busy}
+                      title="Regenerate"
+                    >
+                      <RotateCcw size={12} />
+                      <span>Retry</span>
+                    </button>
+                    <button
+                      className="msg-action-btn"
+                      onClick={() =>
+                        send(
+                          "Please shorten your previous response to be more concise, keeping only the key points.",
+                        )
+                      }
+                      disabled={busy}
+                      title="Shorten"
+                    >
+                      <Scissors size={12} />
+                      <span>Shorten</span>
+                    </button>
+                    <button
+                      className="msg-action-btn"
+                      onClick={() =>
+                        send(
+                          "Please rewrite your previous response in a more professional, formal tone.",
+                        )
+                      }
+                      disabled={busy}
+                      title="Professional"
+                    >
+                      <Briefcase size={12} />
+                      <span>Professional</span>
+                    </button>
+                  </div>
+                )}
             </div>
           ))}
         </div>
       </div>
 
-      {reminderHint && (
-        <div className="memhint reminder-hint">
-          <Bell size={14} /> {reminderHint}
+      {eventToast && (
+        <div className="event-toast" role="status">
+          <span className="event-toast-icon">
+            <CalendarCheck size={16} />
+          </span>
+          <div className="event-toast-body">
+            <strong>
+              {eventToast.type === "event" ? "Event added" : "Reminder set"}
+            </strong>
+            <span className="event-toast-sub">
+              {eventToast.title} · {eventToast.when}
+            </span>
+          </div>
+          <Link
+            href={`/calendar?event=${eventToast.eventId}`}
+            className="event-toast-view"
+          >
+            View <ArrowUpRight size={13} />
+          </Link>
+          <div className="event-toast-progress" />
         </div>
       )}
-      {memHint && <div className="memhint">{memHint}</div>}
+      {memHint && (
+        <div className="memhint">
+          <span className="memhint-label">Memory added</span>
+          {memHint.items.map((item, i) => (
+            <span key={i} className="memhint-item">
+              <span
+                className={`memhint-kind memhint-kind-${
+                  item.kind === "temporary" ? "temp" : "fund"
+                }`}
+              >
+                {item.kind === "temporary" ? "Temp" : "Fund"}
+              </span>
+              <span className="memhint-text">{item.text}</span>
+              {item.expires_at && (
+                <span className="memhint-expiry">
+                  · expires {new Date(item.expires_at).toLocaleDateString()}
+                </span>
+              )}
+            </span>
+          ))}
+          <span className="memhint-actions">
+            <a href="/memory" className="memhint-link">
+              Manage
+            </a>
+          </span>
+        </div>
+      )}
+
+      {/* Reply tooltip — floating near text selection */}
+      {replyTooltip && (
+        <div
+          className="reply-tooltip"
+          style={{
+            left: replyTooltip.x,
+            top: replyTooltip.y,
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button className="reply-tooltip-btn" onClick={handleReplyClick}>
+            <Reply size={14} />
+            <span>Reply</span>
+          </button>
+        </div>
+      )}
 
       {/* Composer — model + think inside */}
       <div className="chat-composer-shell">
         <div className="chat-composer">
+          {/* Reply preview above composer */}
+          {replyContext && (
+            <ReplyPreview
+              ctx={replyContext}
+              onRemove={() => setReplyContext(null)}
+            />
+          )}
           <textarea
             ref={taRef}
             className="chat-input"
@@ -439,19 +1039,155 @@ export default function ChatClient({
           />
           <div className="composer-footer">
             <div className="composer-left">
-              <select
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                className="composer-model-select"
+              {/* ── Rich model picker ── */}
+              <div className="model-picker" ref={modelPickerRef}>
+                <button
+                  className="model-picker-btn"
+                  onClick={() => setModelOpen((o) => !o)}
+                  title={`Model: ${getModelLabel(model)}\napi: ${findModel(model)?.apiName ?? model}\nClick to change`}
+                  aria-haspopup="listbox"
+                  aria-expanded={modelOpen}
+                >
+                  <span className="model-picker-body">
+                    <span className="model-picker-emoji">
+                      {(() => {
+                        const m = findModel(model);
+                        return m?.mode === "thinking"
+                          ? "🧠"
+                          : m?.mode === "non-thinking"
+                            ? "💬"
+                            : "💬";
+                      })()}
+                    </span>
+                    <span className="model-picker-info">
+                      <span className="model-picker-label">
+                        {getModelLabel(model)}
+                      </span>
+                      <span className="model-picker-api-id">
+                        {findModel(model)?.apiName ?? model}
+                      </span>
+                    </span>
+                  </span>
+                  <svg
+                    className={`model-picker-chevron${modelOpen ? " open" : ""}`}
+                    width="10"
+                    height="6"
+                    viewBox="0 0 10 6"
+                    fill="none"
+                  >
+                    <path
+                      d="M1 1L5 5L9 1"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+
+                {modelOpen && (
+                  <div className="model-picker-dropdown" role="listbox">
+                    <div className="model-picker-header">
+                      Select model
+                      <button
+                        className="model-picker-copy-btn"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          const m = findModel(model);
+                          const id = m?.apiName ?? model;
+                          await navigator.clipboard.writeText(id);
+                        }}
+                        title="Copy API model ID"
+                      >
+                        <Copy size={11} />
+                      </button>
+                    </div>
+                    {getAllModels().map((m) => {
+                      const badges = getModelBadges(m);
+                      const isSelected = m.modelId === model;
+                      return (
+                        <button
+                          key={m.modelId}
+                          className={`model-option${isSelected ? " selected" : ""}${m.deprecated ? " deprecated" : ""}`}
+                          role="option"
+                          aria-selected={isSelected}
+                          onClick={() => {
+                            setModel(m.modelId);
+                            setModelOpen(false);
+                            // If switching to a non-thinking model, disable thinking
+                            if (!m.supportsThinking) {
+                              setThinking(false);
+                              localStorage.setItem("zeroarc.thinking", "false");
+                            }
+                          }}
+                          title={
+                            m.description +
+                            (m.warning ? `\n⚠ ${m.warning}` : "")
+                          }
+                        >
+                          <div className="model-option-top">
+                            <span className="model-option-emoji">
+                              {m.mode === "thinking" ? "🧠" : "💬"}
+                            </span>
+                            <span className="model-option-label">
+                              {m.label}
+                              {isSelected && (
+                                <span className="model-option-check"> ✓</span>
+                              )}
+                            </span>
+                          </div>
+                          <div className="model-option-api-id">
+                            api: {m.apiName ?? m.modelId}
+                          </div>
+                          <div className="model-option-badges">
+                            {badges.map((b) => (
+                              <span
+                                key={b.label}
+                                className={`model-badge badge-${b.kind}`}
+                                title={
+                                  b.kind === "cost"
+                                    ? "Cheap = lower token cost · Medium = normal · Expensive = high output cost"
+                                    : b.kind === "speed"
+                                      ? "Estimated response speed"
+                                      : b.kind === "performance"
+                                        ? "Estimated quality for reasoning, coding, & general answers"
+                                        : b.kind === "deprecated"
+                                          ? m.warning || "Legacy model"
+                                          : b.kind === "capability"
+                                            ? "Model capability"
+                                            : ""
+                                }
+                              >
+                                {b.emoji}
+                                {b.label}
+                              </span>
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* ── Think toggle ── */}
+              <label
+                className={`think-toggle${!supportsThinking(model) ? " disabled" : ""}`}
+                title={
+                  supportsThinking(model)
+                    ? "Thinking mode — model can reason before final answer. Toggle on for complex logic/debugging."
+                    : "This model does not support thinking mode. Switch to DeepSeek V4 Pro or a reasoning model."
+                }
               >
-                <option value="deepseek-chat">DeepSeek V3</option>
-                <option value="deepseek-reasoner">DeepSeek R1</option>
-              </select>
-              <label className="think-toggle" title="Thinking mode">
                 <span className="think-label">Think</span>
                 <span
-                  className={`think-track${thinking ? " on" : ""}`}
+                  className={`think-track${thinking && supportsThinking(model) ? " on" : ""}`}
                   onClick={toggleThinking}
+                  style={
+                    !supportsThinking(model)
+                      ? { opacity: 0.4, cursor: "not-allowed" }
+                      : undefined
+                  }
                 >
                   <span className="think-knob" />
                 </span>

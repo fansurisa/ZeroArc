@@ -10,15 +10,29 @@
 
 # local data — your chats, memories, and settings live here. Never commit.
 /data
+/data/uploads
+*.db
+*.sqlite
+*.sqlite3
 
 # secrets
 .env
 .env.local
 .env*.local
+.env.development
+.env.production
+
+# editor / IDE
+.vscode/
+.idea/
+
+# TypeScript incremental build
+*.tsbuildinfo
 
 # misc
 *.log
 .DS_Store
+Thumbs.db
 
 # Claude Code local (personal) settings
 .claude/settings.local.json

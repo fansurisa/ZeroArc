@@ -67,6 +67,12 @@ read-only; use `$procId`).
 - API route handlers should set `export const runtime = 'nodejs'` and
   `export const dynamic = 'force-dynamic'` (they use SQLite / the file system).
 
+
+### Design tokens must stay in sync
+- CSS custom properties are defined in `src/app/globals.css` (lines 1–52).
+- The canonical token table lives in .
+- ⚠️ **When you add, change, or remove a design token** in , you **must** update the Design Tokens table in  as well.
+- When adding a new component pattern or accessibility rule, document it in .
 ### Privacy
 - All user data lives in the local `data/` folder (chats, memories, documents, settings) and is
   gitignored. Only the prompts the user sends go out to DeepSeek. Keep it that way.

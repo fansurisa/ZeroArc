@@ -12,6 +12,8 @@ import {
   PanelLeftClose,
   Menu,
   Type,
+  Pin,
+  PinOff,
 } from "lucide-react";
 import { useDisplaySettings } from "./DisplaySettingsContext";
 import { Skeleton } from "./Skeleton";
@@ -23,7 +25,8 @@ type Conv = { id: number; title: string; updated_at: number };
 export default function Sidebar() {
   const router = useRouter();
   const pathname = usePathname();
-  const { collapsed, toggle, setCollapsed } = useSidebar();
+  const { collapsed, toggle, setCollapsed, pinned, setPinned, togglePin } =
+    useSidebar();
   const [chats, setChats] = useState<Conv[]>([]);
   const [loading, setLoading] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{
@@ -35,14 +38,20 @@ export default function Sidebar() {
   const [renameVal, setRenameVal] = useState("");
   const renameRef = useRef<HTMLInputElement>(null);
   const [aaOpen, setAaOpen] = useState(false);
-  const [aaPos, setAaPos]   = useState<{ x: number; y: number } | null>(null);
+  const [aaPos, setAaPos] = useState<{ x: number; y: number } | null>(null);
   const aaPanelRef = useRef<HTMLDivElement>(null);
   const { s, set, reset } = useDisplaySettings();
 
   useEffect(() => {
     fetch("/api/conversations")
       .then((r) => r.json())
-      .then(r => { setChats(r); setLoading(false); try { localStorage.setItem("zeroarc.cachedChats", JSON.stringify(r)); } catch {} })
+      .then((r) => {
+        setChats(r);
+        setLoading(false);
+        try {
+          localStorage.setItem("zeroarc.cachedChats", JSON.stringify(r));
+        } catch {}
+      })
       .catch(() => {});
   }, [pathname]);
 
@@ -74,7 +83,10 @@ export default function Sidebar() {
   useEffect(() => {
     if (!aaOpen) return;
     function close(e: MouseEvent) {
-      if (aaPanelRef.current && !aaPanelRef.current.contains(e.target as Node)) {
+      if (
+        aaPanelRef.current &&
+        !aaPanelRef.current.contains(e.target as Node)
+      ) {
         setAaOpen(false);
       }
     }
@@ -83,7 +95,10 @@ export default function Sidebar() {
   }, [aaOpen]);
 
   function toggleAa(e: React.MouseEvent) {
-    if (aaOpen) { setAaOpen(false); return; }
+    if (aaOpen) {
+      setAaOpen(false);
+      return;
+    }
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const panelH = 440; // approximate panel height
     const y = Math.min(rect.top, window.innerHeight - panelH - 12);
@@ -91,8 +106,37 @@ export default function Sidebar() {
     setAaOpen(true);
   }
 
+  // When pinned, clicking nav links should NOT auto-collapse.
+  // When unpinned, keep the existing behavior.
+  function handleNavClick() {
+    if (!pinned) setCollapsed(true);
+  }
+
   function newChat() {
+    if (!pinned) setCollapsed(true);
     router.push("/chat/new");
+  }
+
+  // Toggle sidebar: if pinned and user clicks close, unpin first then collapse.
+  function handleToggle() {
+    if (pinned && !collapsed) {
+      // Closing pinned sidebar: unpin + collapse
+      setPinned(false);
+      setCollapsed(true);
+    } else if (pinned && collapsed) {
+      // Expanding pinned sidebar (should not happen normally, but handle)
+      setCollapsed(false);
+    } else {
+      toggle();
+    }
+  }
+
+  // Pin button: if collapsed, expand first then pin.
+  function handlePin() {
+    if (collapsed) {
+      setCollapsed(false);
+    }
+    togglePin();
   }
   function isActive(id: number) {
     return pathname === `/chat/${id}`;
@@ -150,23 +194,36 @@ export default function Sidebar() {
 
   return (
     <>
-      {!collapsed && (
-        <div className="sidebar-overlay" onClick={() => setCollapsed(true)} />
-      )}
-      <aside className={`sidebar${collapsed ? " collapsed" : ""}`}>
+      {!collapsed && <div className="sidebar-overlay" onClick={handleToggle} />}
+      <aside
+        className={`sidebar${collapsed ? " collapsed" : ""}${pinned ? " pinned" : ""}`}
+      >
         <div className="sidebar-top">
           {!collapsed && (
-            <Link href="/" className="brand" onClick={() => setCollapsed(true)}>
+            <Link href="/" className="brand" onClick={handleNavClick}>
               <span className="brand-text">ZeroArc</span>
             </Link>
           )}
-          <button
-            className="sidebar-toggle"
-            onClick={toggle}
-            title={collapsed ? "Expand" : "Collapse"}
-          >
-            {collapsed ? <Menu size={18} /> : <PanelLeftClose size={18} />}
-          </button>
+          <div className="sidebar-top-actions">
+            {(!collapsed || (collapsed && pinned)) && (
+              <button
+                className="sidebar-pin-btn"
+                onClick={handlePin}
+                title={pinned ? "Unpin sidebar" : "Pin sidebar"}
+                aria-label={pinned ? "Unpin sidebar" : "Pin sidebar"}
+              >
+                {pinned ? <PinOff size={16} /> : <Pin size={16} />}
+              </button>
+            )}
+            <button
+              className="sidebar-toggle"
+              onClick={handleToggle}
+              title={collapsed ? "Expand" : "Collapse"}
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            >
+              {collapsed ? <Menu size={18} /> : <PanelLeftClose size={18} />}
+            </button>
+          </div>
         </div>
 
         <button
@@ -204,7 +261,7 @@ export default function Sidebar() {
                   <Link
                     href={`/chat/${c.id}`}
                     className={`sidebar-chat-item${isActive(c.id) ? " active" : ""}`}
-                    onClick={() => setCollapsed(true)}
+                    onClick={handleNavClick}
                     title={c.title}
                   >
                     <span className="sidebar-chat-title">{c.title}</span>
@@ -221,7 +278,7 @@ export default function Sidebar() {
           <Link
             href="/daily-notes"
             className={navCls("/daily-notes")}
-            onClick={() => setCollapsed(true)}
+            onClick={handleNavClick}
             title="Daily Notes"
           >
             <NotebookPen size={collapsed ? 20 : 18} />
@@ -230,7 +287,7 @@ export default function Sidebar() {
           <Link
             href="/calendar"
             className={navCls("/calendar")}
-            onClick={() => setCollapsed(true)}
+            onClick={handleNavClick}
             title="Calendar"
           >
             <CalendarDays size={collapsed ? 20 : 18} />
@@ -239,7 +296,7 @@ export default function Sidebar() {
           <Link
             href="/memory"
             className={navCls("/memory")}
-            onClick={() => setCollapsed(true)}
+            onClick={handleNavClick}
             title="Memory"
           >
             <Brain size={collapsed ? 20 : 18} />
@@ -248,7 +305,7 @@ export default function Sidebar() {
           <Link
             href="/settings"
             className={navCls("/settings")}
-            onClick={() => setCollapsed(true)}
+            onClick={handleNavClick}
             title="Settings"
           >
             <Settings size={collapsed ? 20 : 18} />
@@ -271,13 +328,15 @@ export default function Sidebar() {
           ref={aaPanelRef}
           className="display-panel"
           style={{ left: aaPos.x, top: aaPos.y }}
-          onMouseDown={e => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="dp-title">Display</div>
 
           {/* Density */}
           <div className="dp-section">
-            <div className="dp-label"><span>Density</span></div>
+            <div className="dp-label">
+              <span>Density</span>
+            </div>
             <div className="dp-pills">
               {(["Comfortable", "Normal", "Dense"] as const).map((label, i) => (
                 <button
@@ -293,9 +352,11 @@ export default function Sidebar() {
 
           {/* Width */}
           <div className="dp-section">
-            <div className="dp-label"><span>Chat width</span></div>
+            <div className="dp-label">
+              <span>Chat width</span>
+            </div>
             <div className="dp-pills">
-              {(["Wide", "Normal", "Narrow"] as const).map(label => {
+              {(["Wide", "Normal", "Narrow"] as const).map((label) => {
                 const val = label.toLowerCase() as "wide" | "normal" | "narrow";
                 return (
                   <button
@@ -310,7 +371,9 @@ export default function Sidebar() {
             </div>
           </div>
 
-          <button className="dp-reset" onClick={reset}>Reset to defaults</button>
+          <button className="dp-reset" onClick={reset}>
+            Reset to defaults
+          </button>
         </div>
       )}
 

@@ -29,9 +29,15 @@ npm run dev
   ```
 
 ## How memory works
-After each reply, ZeroArc quietly looks at the exchange and saves any **durable facts** about you
-(preferences, your name, ongoing projects, goals). Those are fed into every future chat, so it stays
-personal. See/edit/delete them on the **🧠 Memory** page. Nothing leaves your PC except the prompts sent to DeepSeek.
+ZeroArc maintains two kinds of memory:
+- **Temporary** — short-lived facts, tasks, reminders, deadlines. Each has an expiry date
+  and auto-archives when expired. Examples: "submit report on Monday", "FGD tomorrow".
+- **Fundamental** — durable knowledge about you (preferences, name, projects, workflow).
+  These persist indefinitely and feed into every future chat.
+
+Memories can be moved between types at any time. Temporary items require an expiry date.
+See/edit/manage them on the **Memory** page. AI-extracted memories show a subtle type badge
+in chat. Nothing leaves your PC except the prompts sent to DeepSeek.
 
 ## Your data
 Everything lives in the **`data/`** folder (a single SQLite file). Back it up by copying that folder.

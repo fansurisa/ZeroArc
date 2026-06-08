@@ -1,17 +1,22 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { MODELS, DEFAULT_MODEL } from "@/lib/models";
 
 export default function SettingsPage() {
   const [apiKey, setApiKey] = useState("");
   const [apiKeyHint, setApiKeyHint] = useState("");
   const [hasApiKey, setHasApiKey] = useState(false);
-  const [defaultModel, setDefaultModel] = useState("deepseek-chat");
+  const [defaultModel, setDefaultModel] = useState(DEFAULT_MODEL);
   const [systemPrompt, setSystemPrompt] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [saved, setSaved] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [density, setDensity] = useState(() => { if (typeof window !== "undefined") return localStorage.getItem("zeroarc_message_density") || "compact"; return "compact"; });
+  const [density, setDensity] = useState(() => {
+    if (typeof window !== "undefined")
+      return localStorage.getItem("zeroarc_message_density") || "compact";
+    return "compact";
+  });
   const [shiftEnter, setShiftEnter] = useState(() => {
     if (typeof window !== "undefined")
       return localStorage.getItem("zeroarc_send_shift_enter") === "true";
@@ -34,7 +39,10 @@ export default function SettingsPage() {
       });
   }, []);
 
-  function setDensityAndSave(v: string) { setDensity(v); localStorage.setItem("zeroarc_message_density", v); }
+  function setDensityAndSave(v: string) {
+    setDensity(v);
+    localStorage.setItem("zeroarc_message_density", v);
+  }
   function toggleShiftEnter(v: boolean) {
     setShiftEnter(v);
     localStorage.setItem("zeroarc_send_shift_enter", String(v));
@@ -107,10 +115,11 @@ export default function SettingsPage() {
         value={defaultModel}
         onChange={(e) => setDefaultModel(e.target.value)}
       >
-        <option value="deepseek-chat">deepseek-chat (general, fast)</option>
-        <option value="deepseek-reasoner">
-          deepseek-reasoner (deeper reasoning)
-        </option>
+        {MODELS.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.label}
+          </option>
+        ))}
       </select>
 
       <label>Personality / system prompt</label>
@@ -123,12 +132,17 @@ export default function SettingsPage() {
 
       {/* Message density */}
       <label>Message Density</label>
-      <select value={density} onChange={(e) => setDensityAndSave(e.target.value)}>
+      <select
+        value={density}
+        onChange={(e) => setDensityAndSave(e.target.value)}
+      >
         <option value="compact">Compact (default)</option>
         <option value="comfortable">Comfortable</option>
         <option value="dense">Dense</option>
       </select>
-      <p className="note muted" style={{ marginTop: 4 }}>Controls chat message spacing and height.</p>
+      <p className="note muted" style={{ marginTop: 4 }}>
+        Controls chat message spacing and height.
+      </p>
 
       {/* Send behavior toggle */}
       <div className="settings-toggle-row">

@@ -12,6 +12,11 @@ const GlobalSearch = dynamic(() => import("@/components/GlobalSearch"), {
 const GlobalShortcuts = dynamic(() => import("@/components/GlobalShortcuts"), {
   ssr: false,
 });
+const ReminderNotifier = dynamic(
+  () => import("@/components/ReminderNotifier"),
+  { ssr: false },
+);
+import MobileNav from "@/components/MobileNav";
 
 export const metadata: Metadata = {
   title: "ZeroArc",
@@ -54,8 +59,10 @@ export default function RootLayout({
               <Sidebar />
               <main className="main-content">{children}</main>
             </div>
+            <MobileNav />
             <GlobalSearch />
             <GlobalShortcuts />
+            <ReminderNotifier />
           </SidebarProvider>
         </DisplaySettingsProvider>
       </body>

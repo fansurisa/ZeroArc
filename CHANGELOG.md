@@ -17,10 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.env.example` with safe placeholder values
 - `docs/monetization.md` — monetization strategy
 - Enhanced `.gitignore` for broader data/secret protection
+- **Telegram polling auto-start** — Telegram bot polling now starts automatically when ZeroArc starts (if enabled and token configured). No manual "Start" button press needed.
+- `src/lib/telegram-autostart.ts` — idempotent server-side auto-start initializer with singleton guard.
 
-### Security
-- Repository safety audit — confirmed no API keys, secrets, or user data committed
-- Broader gitignore rules for SQLite files, uploads, and editor configs
+### Changed
+- Settings page: Telegram status display updated with richer state labels and auto-start explanation.
+- Settings API: auto-starts/stops Telegram polling when Telegram settings are saved.
+- RUN.md, index.md, AGENTS.md: documented Telegram auto-start lifecycle and singleton requirements.
+
+### Fixed
+
+- **MiMo V2 Omni (Vision) responses being truncated** — the model silently consumed
+  `max_tokens` on internal `reasoning_content` tokens, leaving little budget for visible
+  `content`. Increased the token budget for chat/vision models from 4 096 to 16 384
+  while keeping reasoning models (Pro, RL, Reasoner) at 4 096 to prevent loops.
+  Added `reasoning_content` tracking and `finish_reason` truncation detection in the
+  SSE stream parser.
+
+- TypeScript errors: `result.changes` bigint coercion, Lucide `title` prop removal, `AIModel` provider union missing `"ollama"`, `ChatMessage` type mismatch, `MIMO_MODEL_DEFS` declaration ordering.
 
 ---
 

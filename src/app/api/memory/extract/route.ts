@@ -10,7 +10,32 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const { conversationId } = await req.json();
   const convId = Number(conversationId);
-  if (!convId) return NextResponse.json({ saved: [], kinds: [], expiries: [] });
-  const { saved, kinds, expiries } = await extractMemories(convId);
-  return NextResponse.json({ saved, kinds, expiries });
+  if (!convId)
+    return NextResponse.json({
+      saved: [],
+      kinds: [],
+      expiries: [],
+      skippedLowValue: [],
+      skippedDuplicate: [],
+      merged: [],
+      calendarEvents: [],
+    });
+  const {
+    saved,
+    kinds,
+    expiries,
+    skippedLowValue,
+    skippedDuplicate,
+    merged,
+    calendarEvents,
+  } = await extractMemories(convId);
+  return NextResponse.json({
+    saved,
+    kinds,
+    expiries,
+    skippedLowValue,
+    skippedDuplicate,
+    merged,
+    calendarEvents,
+  });
 }

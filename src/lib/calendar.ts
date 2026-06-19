@@ -38,7 +38,9 @@ export function todayKey(): string {
 
 /** Sort comparator: by date then time (untimed events sort last within a day). */
 export function byDateTime(a: CalendarEvent, b: CalendarEvent): number {
-  return (a.date + (a.time || "99:99")).localeCompare(b.date + (b.time || "99:99"));
+  return (a.date + (a.time || "99:99")).localeCompare(
+    b.date + (b.time || "99:99"),
+  );
 }
 
 // ──── Persistence: SQLite via /api/events (was browser localStorage) ────
@@ -81,7 +83,10 @@ export async function addEvent(
 
 export async function updateEvent(
   id: string,
-  patch: Partial<CalendarEvent>,
+  patch: Partial<Omit<CalendarEvent, "description" | "time">> & {
+    description?: string | null;
+    time?: string | null;
+  },
 ): Promise<void> {
   await fetch(`/api/events/${id}`, {
     method: "PATCH",
@@ -293,7 +298,10 @@ export function parseReminderFromMessage(
     let hour = parseInt(tm[1], 10);
     const mins = tm[2] || "00";
     const period = tm[3]?.toLowerCase();
-    if ((period === "pm" || period === "sore" || period === "malam") && hour < 12)
+    if (
+      (period === "pm" || period === "sore" || period === "malam") &&
+      hour < 12
+    )
       hour += 12;
     if ((period === "am" || period === "pagi") && hour === 12) hour = 0;
     if (period === "siang" && hour < 11) hour += 12; // "jam 1 siang" -> 13
@@ -305,12 +313,12 @@ export function parseReminderFromMessage(
   // Allow internal periods ("Lt.") but cut at commas, newlines, or trailing
   // politeness ("yaa Pak", "thank you", "terima kasih").
   let description: string | undefined;
-  const loc = message.match(
-    /(?:lokasi|tempat)(?:\s*(?:di|:))?\s*([^,\n]+)/i,
-  );
+  const loc = message.match(/(?:lokasi|tempat)(?:\s*(?:di|:))?\s*([^,\n]+)/i);
   if (loc) {
     description = loc[1]
-      .split(/\b(?:yaa?|ya\b|pak|bu|mas|mbak|thank|thanks|terima kasih|makasih)\b/i)[0]
+      .split(
+        /\b(?:yaa?|ya\b|pak|bu|mas|mbak|thank|thanks|terima kasih|makasih)\b/i,
+      )[0]
       .trim()
       .replace(/[.\s]+$/, "")
       .replace(/\s+/g, " ");
@@ -329,7 +337,10 @@ export function parseReminderFromMessage(
       /\b(?:jam|pukul|pkl|pk|jm|at)\b\s*\.?\s*\d{1,2}(?:[:.]\d{2})?\s*(pagi|siang|sore|malam|am|pm|wib|wita|wit)?/gi,
       "",
     )
-    .replace(/\b\d{1,2}[:.]\d{2}\s*(pagi|siang|sore|malam|am|pm|wib|wita|wit)?\b/gi, "")
+    .replace(
+      /\b\d{1,2}[:.]\d{2}\s*(pagi|siang|sore|malam|am|pm|wib|wita|wit)?\b/gi,
+      "",
+    )
     .replace(/\b(wib|wita|wit)\b/gi, "")
     .replace(
       /\b(besok|lusa|nanti|minggu depan|next week|hari ini|today|tomorrow|hari)\b/gi,

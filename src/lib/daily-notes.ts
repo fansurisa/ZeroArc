@@ -1,284 +1,201 @@
-const STORAGE_PREFIX = "daily-note-";
-const IMG_PREFIX = "daily-note-img-";
-const LABELS_KEY = "daily-note-labels";
+// Client API for Daily Notes.
+//
+// One free-form Markdown file per day, stored on disk inside an Obsidian vault
+// via the /api/daily-notes routes (so notes open directly in Obsidian and edits
+// sync both ways). The whole file body is the note — there are no labels/tabs.
+// See src/lib/daily-notes-fs.ts for the server side + on-disk format.
 
-// Fired on the window whenever the global label list changes, so every open
-// day card can re-read and stay in sync (mirrors the calendar EVENTS_CHANGED).
-export const LABELS_CHANGED = "daily-note-labels-changed";
+// Debounce window for autosave PUTs (also makes writes safe against rapid keys).
+const SAVE_DEBOUNCE_MS = 500;
 
-// Fired after a bulk content mutation (e.g. label migration) so open day cards
-// reload their editor from storage instead of clobbering it on the next keystroke.
-export const NOTES_CHANGED = "daily-note-notes-changed";
+// ── Day content (disk via API) ────────────────────────────────────────────────
+export type DayNote = { content: string; mtime: number };
 
-export type DailyNoteLabel = { id: string; name: string; isDefault?: boolean };
-
-export const DEFAULT_LABELS: DailyNoteLabel[] = [
-  { id: "general", name: "General", isDefault: true },
-  { id: "work", name: "Work", isDefault: true },
-];
-
-// Content key per date + label. The default "general" label keeps the legacy
-// un-suffixed key so all pre-existing notes stay intact and become the General
-// page automatically. Other labels are namespaced with "::<labelId>".
-function noteKey(dateKey: string, labelId: string): string {
-  return labelId === "general"
-    ? STORAGE_PREFIX + dateKey
-    : `${STORAGE_PREFIX}${dateKey}::${labelId}`;
-}
-
-export function loadNote(dateKey: string, labelId = "general"): string {
-  if (typeof window === "undefined") return "";
-  return localStorage.getItem(noteKey(dateKey, labelId)) || "";
-}
-
-export function saveNote(dateKey: string, labelId: string, text: string): void {
-  if (typeof window === "undefined") return;
-  const key = noteKey(dateKey, labelId);
-  if (text.trim()) {
-    localStorage.setItem(key, text);
-  } else {
-    localStorage.removeItem(key);
-  }
-}
-
-// ── Global labels ──────────────────────────────────────────────────────────
-export function loadLabels(): DailyNoteLabel[] {
-  if (typeof window === "undefined") return DEFAULT_LABELS;
+/** Fetch a day's note + the file mtime (0 if no file). Flushes any pending
+ *  autosave for that date first so reads see the latest writes. */
+export async function getDayNote(dateKey: string): Promise<DayNote> {
+  if (typeof window === "undefined") return { content: "", mtime: 0 };
+  await flushKey(dateKey);
   try {
-    const raw = localStorage.getItem(LABELS_KEY);
-    if (!raw) return DEFAULT_LABELS;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_LABELS;
-    const valid = parsed.filter(
-      (l): l is DailyNoteLabel =>
-        l && typeof l.id === "string" && typeof l.name === "string",
-    );
-    // Guarantee the default labels are always present and lead the list, but
-    // honor a stored (renamed) name when one exists for a default id.
-    const merged: DailyNoteLabel[] = DEFAULT_LABELS.map((d) => {
-      const stored = valid.find((v) => v.id === d.id);
-      return stored ? { ...d, name: stored.name } : d;
-    });
-    for (const l of valid) {
-      if (!merged.some((m) => m.id === l.id)) merged.push(l);
-    }
-    return merged;
+    const r = await fetch(`/api/daily-notes/${dateKey}`);
+    if (!r.ok) return { content: "", mtime: 0 };
+    const data = await r.json();
+    return { content: data.content ?? "", mtime: data.mtime ?? 0 };
   } catch {
-    return DEFAULT_LABELS;
+    return { content: "", mtime: 0 };
   }
 }
 
-export function saveLabels(labels: DailyNoteLabel[]): void {
+export async function loadNote(dateKey: string): Promise<string> {
+  return (await getDayNote(dateKey)).content;
+}
+
+// ── Autosave (debounced, fire-and-forget) ─────────────────────────────────────
+type Pending = { content: string; timer: ReturnType<typeof setTimeout> };
+const pending = new Map<string, Pending>(); // key: dateKey
+
+/** Queue a debounced write of a day's note. Callers don't await — saving is
+ *  fire-and-forget, exactly as it was with localStorage. */
+export function saveNote(dateKey: string, text: string): void {
   if (typeof window === "undefined") return;
-  localStorage.setItem(LABELS_KEY, JSON.stringify(labels));
-  window.dispatchEvent(new CustomEvent(LABELS_CHANGED));
+  const existing = pending.get(dateKey);
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => void flushKey(dateKey), SAVE_DEBOUNCE_MS);
+  pending.set(dateKey, { content: text, timer });
 }
 
-function slugify(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "label"
-  );
+async function flushKey(dateKey: string): Promise<void> {
+  const item = pending.get(dateKey);
+  if (!item) return;
+  clearTimeout(item.timer);
+  pending.delete(dateKey);
+  try {
+    await fetch(`/api/daily-notes/${dateKey}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: item.content }),
+    });
+  } catch {
+    /* best-effort; next keystroke re-queues */
+  }
 }
 
-// Create a new global label. Returns the created label, or null if the name is
-// empty or duplicates an existing one (case-insensitive).
-export function addLabel(name: string): DailyNoteLabel | null {
-  const trimmed = name.trim();
-  if (!trimmed) return null;
-  const labels = loadLabels();
-  if (labels.some((l) => l.name.toLowerCase() === trimmed.toLowerCase())) {
+/** Flush every queued write. Call before navigating away / before a reload. */
+export async function flushPendingSaves(): Promise<void> {
+  await Promise.all([...pending.keys()].map(flushKey));
+}
+
+// Best-effort flush when the tab is closing/hiding.
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => void flushPendingSaves());
+  window.addEventListener("beforeunload", () => void flushPendingSaves());
+}
+
+// ── Attachments (images) ──────────────────────────────────────────────────────
+/** Upload a base64 image data URL to the vault's attachment folder. */
+export async function uploadAttachment(
+  dateKey: string,
+  dataUrl: string,
+): Promise<{ name: string; url: string } | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    const r = await fetch("/api/daily-notes/attachment", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date: dateKey, dataUrl }),
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
     return null;
   }
-  let id = slugify(trimmed);
-  if (labels.some((l) => l.id === id)) {
-    let n = 2;
-    while (labels.some((l) => l.id === `${id}-${n}`)) n++;
-    id = `${id}-${n}`;
-  }
-  const label: DailyNoteLabel = { id, name: trimmed };
-  saveLabels([...labels, label]);
-  return label;
 }
 
-// Rename an existing label (id is preserved, so content mapping is untouched).
-// Returns false on empty name or a case-insensitive duplicate of another label.
-export function renameLabel(labelId: string, name: string): boolean {
-  const trimmed = name.trim();
-  if (!trimmed) return false;
-  const labels = loadLabels();
-  if (!labels.some((l) => l.id === labelId)) return false;
-  if (
-    labels.some(
-      (l) => l.id !== labelId && l.name.toLowerCase() === trimmed.toLowerCase(),
-    )
-  ) {
-    return false;
-  }
-  saveLabels(
-    labels.map((l) => (l.id === labelId ? { ...l, name: trimmed } : l)),
-  );
-  return true;
+/** URL the editor / Obsidian-style wikilink resolves to for an attachment. */
+export function attachmentUrl(name: string): string {
+  return `/api/daily-notes/attachment/${encodeURIComponent(name)}`;
 }
 
-// Every full localStorage key holding content for a label, across all dates.
-function noteKeysForLabel(labelId: string): string[] {
-  if (typeof window === "undefined") return [];
-  const keys: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
-    if (k.startsWith(IMG_PREFIX) || k === LABELS_KEY) continue;
-    const rest = k.slice(STORAGE_PREFIX.length); // "<date>" or "<date>::<labelId>"
-    if (labelId === "general") {
-      if (!rest.includes("::")) keys.push(k); // un-suffixed → general page
-    } else if (rest.endsWith(`::${labelId}`)) {
-      keys.push(k);
-    }
-  }
-  return keys;
-}
-
-// Date keys that currently have non-empty content under the given label.
-export function datesWithNotesForLabel(labelId: string): string[] {
-  const suffix = labelId === "general" ? "" : `::${labelId}`;
-  const dates: string[] = [];
-  for (const k of noteKeysForLabel(labelId)) {
-    if (!(localStorage.getItem(k) || "").trim()) continue;
-    const rest = k.slice(STORAGE_PREFIX.length);
-    const date = suffix ? rest.slice(0, rest.length - suffix.length) : rest;
-    if (date) dates.push(date);
-  }
-  return dates;
-}
-
-export function labelHasNotes(labelId: string): boolean {
-  return datesWithNotesForLabel(labelId).length > 0;
-}
-
-// Separator inserted between preserved target content and migrated content.
-const MIGRATE_SEPARATOR = "\n\n---\n\n";
-
-// Append every date's content from `fromLabelId` to the end of the same date's
-// content under `toLabelId`, preserving existing target content, then clear the
-// source. Works across ALL dates, not just visible cards.
-export function migrateLabelNotes(
-  fromLabelId: string,
-  toLabelId: string,
-): void {
-  if (typeof window === "undefined" || fromLabelId === toLabelId) return;
-  let changed = false;
-  for (const date of datesWithNotesForLabel(fromLabelId)) {
-    const fromContent = loadNote(date, fromLabelId);
-    if (!fromContent.trim()) continue;
-    const toContent = loadNote(date, toLabelId);
-    const merged = toContent.trim()
-      ? toContent + MIGRATE_SEPARATOR + fromContent
-      : fromContent;
-    saveNote(date, toLabelId, merged);
-    saveNote(date, fromLabelId, ""); // clears (removes the key)
-    changed = true;
-  }
-  if (changed) window.dispatchEvent(new CustomEvent(NOTES_CHANGED));
-}
-
-// Delete a custom label globally and remove all of its content across dates.
-// Refuses to delete a default label or the last remaining label.
-export function deleteLabel(labelId: string): boolean {
-  if (typeof window === "undefined") return false;
-  const labels = loadLabels();
-  const target = labels.find((l) => l.id === labelId);
-  if (!target || target.isDefault) return false;
-  if (labels.length <= 1) return false;
-  for (const k of noteKeysForLabel(labelId)) localStorage.removeItem(k);
-  saveLabels(labels.filter((l) => l.id !== labelId));
-  return true;
-}
-
-export function saveImage(imgId: string, src: string): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    localStorage.setItem(IMG_PREFIX + imgId, src);
-    return true;
-  } catch {
-    return false; // QuotaExceededError
-  }
-}
-
-export function loadImage(imgId: string): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem(IMG_PREFIX + imgId);
-}
-
-export function deleteImage(imgId: string): void {
-  if (typeof window === "undefined") return;
-  localStorage.removeItem(IMG_PREFIX + imgId);
-}
-
-// ── Report / cross-date queries ───────────────────────────────────────────
-
+// ── Report / cross-date queries (disk via API) ────────────────────────────────
 export type DailyNoteEntry = {
   dateKey: string; // YYYY-MM-DD
-  labelId: string;
+  labelId: string; // always "general" (kept for the report builder)
   labelName: string;
   content: string;
 };
 
-/** Return every non-empty note whose date falls within [startDate, endDate]
- *  (inclusive). Scans all labels (default + user-created). */
-export function getDailyNotesByDateRange(
+/** Every non-empty note whose date falls within [startDate, endDate] inclusive. */
+export async function getDailyNotesByDateRange(
   startDate: string,
   endDate: string,
-): DailyNoteEntry[] {
+): Promise<DailyNoteEntry[]> {
   if (typeof window === "undefined") return [];
+  await flushPendingSaves();
+  try {
+    const r = await fetch(
+      `/api/daily-notes/range?start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(endDate)}`,
+    );
+    if (!r.ok) return [];
+    const data = await r.json();
+    return Array.isArray(data.entries) ? data.entries : [];
+  } catch {
+    return [];
+  }
+}
 
-  const labels = loadLabels();
-  const labelMap = new Map(labels.map((l) => [l.id, l.name]));
-  const entries: DailyNoteEntry[] = [];
+// ── One-time import of legacy browser notes into the vault ────────────────────
+// The pre-vault format kept notes in localStorage keyed by date(+label), with
+// inline images as ":::img:<id>:::" markers and base64 in separate keys. This
+// merges each date's notes into one day file and converts images to attachments.
+// Run once after pointing the vault at a folder; localStorage is left intact.
+const LEGACY_PREFIX = "daily-note-";
+const LEGACY_IMG_PREFIX = "daily-note-img-";
+const LEGACY_LABELS_KEY = "daily-note-labels";
 
-  const start = new Date(startDate + "T00:00:00");
-  const end = new Date(endDate + "T00:00:00");
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) return [];
+export async function importLocalStorageNotes(): Promise<{
+  days: number;
+  images: number;
+}> {
+  if (typeof window === "undefined") return { days: 0, images: 0 };
 
+  // Collect legacy content keys grouped by date (general first, then others).
+  const byDate = new Map<string, { labelId: string; raw: string }[]>();
   for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key || !key.startsWith(STORAGE_PREFIX)) continue;
-    if (key.startsWith(IMG_PREFIX) || key === LABELS_KEY) continue;
-
-    const rest = key.slice(STORAGE_PREFIX.length);
-    let dateStr: string;
+    const k = localStorage.key(i);
+    if (!k || !k.startsWith(LEGACY_PREFIX)) continue;
+    if (k.startsWith(LEGACY_IMG_PREFIX) || k === LEGACY_LABELS_KEY) continue;
+    const rest = k.slice(LEGACY_PREFIX.length); // "<date>" or "<date>::<labelId>"
+    let date = rest;
     let labelId = "general";
-
-    if (rest.includes("::")) {
-      const idx = rest.lastIndexOf("::");
-      dateStr = rest.slice(0, idx);
-      labelId = rest.slice(idx + 2);
-    } else {
-      dateStr = rest;
+    const sep = rest.indexOf("::");
+    if (sep !== -1) {
+      date = rest.slice(0, sep);
+      labelId = rest.slice(sep + 2);
     }
-
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
-    const date = new Date(dateStr + "T00:00:00");
-    if (isNaN(date.getTime())) continue;
-    if (date < start || date > end) continue;
-
-    const raw = localStorage.getItem(key);
-    if (!raw || !raw.trim()) continue;
-
-    entries.push({
-      dateKey: dateStr,
-      labelId,
-      labelName: labelMap.get(labelId) ?? labelId,
-      content: raw.trim(),
-    });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const raw = localStorage.getItem(k) || "";
+    if (!raw.trim()) continue;
+    const list = byDate.get(date) || [];
+    list.push({ labelId, raw });
+    byDate.set(date, list);
   }
 
-  entries.sort(
-    (a, b) =>
-      a.dateKey.localeCompare(b.dateKey) || a.labelId.localeCompare(b.labelId),
-  );
-  return entries;
+  let days = 0;
+  let images = 0;
+  for (const [date, parts] of byDate) {
+    // general first for a stable order, then any other labels
+    parts.sort((a, b) =>
+      a.labelId === "general" ? -1 : b.labelId === "general" ? 1 : 0,
+    );
+    const pieces: string[] = [];
+    for (const p of parts) {
+      let content = p.raw;
+      for (const m of [...content.matchAll(/:::img:([^:]+):::/g)]) {
+        const dataUrl = localStorage.getItem(LEGACY_IMG_PREFIX + m[1]);
+        if (dataUrl) {
+          const res = await uploadAttachment(date, dataUrl);
+          if (res) {
+            content = content.replace(m[0], `![[${res.name}]]`);
+            images++;
+            continue;
+          }
+        }
+        content = content.replace(m[0], ""); // drop lost image references
+      }
+      pieces.push(content.trim());
+    }
+    const merged = pieces.filter(Boolean).join("\n\n");
+    if (!merged) continue;
+    try {
+      await fetch(`/api/daily-notes/${date}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: merged }),
+      });
+      days++;
+    } catch {
+      /* skip on failure */
+    }
+  }
+  return { days, images };
 }

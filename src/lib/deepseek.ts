@@ -3,9 +3,15 @@ import { DEFAULT_MODEL, supportsThinking, mergeDynamicModels } from "./models";
 
 export const DEEPSEEK_BASE_URL = "https://api.deepseek.com";
 
+/** A single piece of multimodal message content (OpenAI-compatible). */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export type ChatMessage = {
   role: "system" | "user" | "assistant";
-  content: string;
+  /** Plain text, or an array of content parts for multimodal (vision) input. */
+  content: string | ContentPart[];
 };
 
 // API key: prefer the one saved in Settings, fall back to an env var.
@@ -14,7 +20,11 @@ export function getApiKey(): string | null {
 }
 
 export function getDefaultModel(): string {
-  return getSetting("default_model") || DEFAULT_MODEL;
+  return (
+    getSetting("deepseek_default_model") ||
+    getSetting("default_model") ||
+    DEFAULT_MODEL
+  );
 }
 
 export function getPersonality(): string {

@@ -24,7 +24,7 @@ export default function Dashboard() {
   ).c;
   const recentChats = db
     .prepare(
-      "SELECT id, title FROM conversations ORDER BY updated_at DESC LIMIT 15",
+      "SELECT id, title FROM conversations WHERE source = 'web' ORDER BY updated_at DESC LIMIT 15",
     )
     .all() as { id: number; title: string }[];
 

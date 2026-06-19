@@ -14,4 +14,20 @@ Key code rules:
 - DeepSeek (https://api.deepseek.com) has NO embeddings endpoint. RAG uses local BM25 in src/lib/rag.ts. Do not add a DeepSeek embeddings call.
 - Stay on Next.js 14.2.x. Keep the API key and all data local.
 
+MiMo model guard rails (overthinking / looping):
+- MiMo reasoning models (Pro, RL, Reasoner) are prone to infinite thinking loops — they keep
+  generating internal chain-of-thought without ever producing a final answer.
+- ALWAYS set `max_tokens` in MiMo request body (both stream and non-stream). Budget:
+  16384 for chat/vision models (they silently consume tokens on internal reasoning_content),
+  4096 for reasoning models (Pro, RL, Reasoner) to prevent loops, lower for extraction/
+  classification tasks. This is the primary kill switch.
+- The 120s fetch timeout (AbortSignal) is a backstop, not the primary guard — rely on
+  `max_tokens` first.
+- In streaming mode, the parser already skips `reasoning_content` deltas and only forwards
+  `content` tokens. Do NOT change this to stream reasoning tokens to the user — it encourages
+  the model to keep reasoning instead of answering.
+- If adding new MiMo-powered features (memory extraction, title generation, etc.), always use
+  `chatComplete` (non-streaming) with a low `max_tokens` (256–512) and a short timeout
+  (30–60s). Never let reasoning models run unbounded.
+
 See AGENTS.md for the complete guide.

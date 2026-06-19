@@ -25,6 +25,7 @@ function createDb(): DatabaseSync {
     CREATE TABLE IF NOT EXISTS conversations (
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
       title      TEXT NOT NULL DEFAULT 'New chat',
+      source     TEXT NOT NULL DEFAULT 'web',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -87,11 +88,42 @@ function createDb(): DatabaseSync {
       created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_events_date ON events(date);
+
+    -- Telegram bot: maps Telegram chat IDs to ZeroArc conversations.
+    CREATE TABLE IF NOT EXISTS telegram_sessions (
+      telegram_chat_id    TEXT PRIMARY KEY,
+      conversation_id     INTEGER NOT NULL,
+      mode                TEXT NOT NULL DEFAULT 'chat',
+      selected_document_id INTEGER,
+      created_at          INTEGER NOT NULL,
+      updated_at          INTEGER NOT NULL
+    );
   `);
 
   // Migration: add meta column if missing
   try {
     database.exec("ALTER TABLE messages ADD COLUMN meta TEXT");
+  } catch {}
+
+  // Migration: add source column to conversations
+  try {
+    database.exec(
+      "ALTER TABLE conversations ADD COLUMN source TEXT NOT NULL DEFAULT 'web'",
+    );
+  } catch {}
+
+  // Migration: telegram_sessions table
+  try {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS telegram_sessions (
+        telegram_chat_id    TEXT PRIMARY KEY,
+        conversation_id     INTEGER NOT NULL,
+        mode                TEXT NOT NULL DEFAULT 'chat',
+        selected_document_id INTEGER,
+        created_at          INTEGER NOT NULL,
+        updated_at          INTEGER NOT NULL
+      )
+    `);
   } catch {}
 
   // Migration: memory lifecycle columns
@@ -110,6 +142,23 @@ function createDb(): DatabaseSync {
   } catch {}
   try {
     database.exec("ALTER TABLE memories ADD COLUMN completed_at INTEGER");
+  } catch {}
+
+  // Migration: memory quality/dedup fields
+  try {
+    database.exec("ALTER TABLE memories ADD COLUMN updated_at INTEGER");
+  } catch {}
+  try {
+    database.exec("ALTER TABLE memories ADD COLUMN merged_into_id INTEGER");
+  } catch {}
+  try {
+    database.exec("ALTER TABLE memories ADD COLUMN confidence REAL");
+  } catch {}
+  try {
+    database.exec("ALTER TABLE memories ADD COLUMN source TEXT DEFAULT 'chat'");
+  } catch {}
+  try {
+    database.exec("ALTER TABLE memories ADD COLUMN review_reason TEXT");
   } catch {}
 
   return database;

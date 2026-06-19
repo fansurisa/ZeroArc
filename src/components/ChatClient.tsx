@@ -18,6 +18,11 @@ import {
   CalendarCheck,
   ArrowUpRight,
   Reply,
+  ImagePlus,
+  X,
+  ChevronDown,
+  ChevronUp,
+  Square,
 } from "lucide-react";
 import { useSidebar } from "@/components/SidebarContext";
 import { useDisplaySettings } from "@/components/DisplaySettingsContext";
@@ -37,12 +42,15 @@ import {
 import {
   getModelLabel,
   supportsThinking,
+  supportsVision,
+  isValidModel,
   logModelSelection,
   logAiRequest,
   getAllModels,
   findModel,
   getModelBadges,
   mergeDynamicModels,
+  mergeOllamaModels,
 } from "@/lib/models";
 import { detectReportIntent, buildReportContext } from "@/lib/report-detector";
 import { getDailyNotesByDateRange } from "@/lib/daily-notes";
@@ -62,6 +70,17 @@ type MsgMeta = {
   timestamp?: string;
   createdAt?: number;
   replyContext?: ReplyContext;
+  /** Base64 data URLs of images attached to a user message. */
+  images?: string[];
+  // Web search metadata
+  webSearchUsed?: boolean;
+  query?: string;
+  provider?: string;
+  fallbackUsed?: boolean;
+  expansionUsed?: boolean;
+  queriesTried?: string[];
+  sources?: { title: string; url: string }[];
+  error?: string;
 };
 
 type Msg = {
@@ -97,6 +116,23 @@ export default function ChatClient({
       return localStorage.getItem("zeroarc.thinking") === "true";
     return false;
   });
+  const [forceWeb, setForceWeb] = useState(false);
+  const [aiProvider, setAiProvider] = useState<string>("deepseek");
+  // Pasted/attached images (base64 data URLs) waiting to be sent.
+  const [images, setImages] = useState<string[]>([]);
+  // Image lightbox: the full-res src of the image being previewed.
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const [previewOrigin, setPreviewOrigin] = useState({ x: 50, y: 50 });
+  const [previewTranslate, setPreviewTranslate] = useState({ x: 0, y: 0 });
+  const panStartRef = useRef({ x: 0, y: 0, tx: 0, ty: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const dragDistRef = useRef(0);
+  // Transient hint shown when a paste is rejected (e.g. non-vision model).
+  const [pasteHint, setPasteHint] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const modelHasVision = supportsVision(model);
 
   // Persist model selection across page navigations within the same tab
   useEffect(() => {
@@ -107,11 +143,12 @@ export default function ChatClient({
   useEffect(() => {
     if (typeof window !== "undefined") {
       const stored = localStorage.getItem("zeroarc.model");
-      if (stored && stored !== defaultModel) {
-        // Only override if the stored value is valid and different from default
-        if (stored !== model) {
-          setModel(stored);
-        }
+      // Drop a stale/renamed model id (e.g. an old MiMo id no longer served)
+      // so we never resend a model the API rejects.
+      if (stored && !isValidModel(stored)) {
+        localStorage.removeItem("zeroarc.model");
+      } else if (stored && stored !== defaultModel && stored !== model) {
+        setModel(stored);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,6 +175,46 @@ export default function ChatClient({
       });
   }, []);
 
+  // ── Provider detection & Ollama model discovery ───────────────────────
+  useEffect(() => {
+    // Fetch provider setting
+    fetch("/api/settings")
+      .then((r) => r.json())
+      .then((s) => {
+        const provider = s.aiProvider || "deepseek";
+        setAiProvider(provider);
+        // If MiMo is selected, make sure the active model is a MiMo model
+        // (the picker shows every provider's models, and a stale choice from
+        // another provider would be rejected by the MiMo API).
+        if (provider === "mimo") {
+          setModel((prev) => {
+            if (findModel(prev)?.provider === "mimo") return prev;
+            return s.mimoDefaultModel && isValidModel(s.mimoDefaultModel)
+              ? s.mimoDefaultModel
+              : "mimo-v2.5-pro";
+          });
+        }
+        // If Ollama is selected, fetch installed models
+        if (provider === "ollama") {
+          fetch("/api/ollama/models")
+            .then((r) => r.json())
+            .then((data) => {
+              if (data?.models?.length) {
+                const ids = data.models.map((m: { name: string }) => m.name);
+                mergeOllamaModels(ids);
+                // Set default Ollama model if one is configured
+                if (s.ollamaDefaultModel) {
+                  setModel(s.ollamaDefaultModel);
+                }
+                setModel((prev) => prev); // force re-render
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   // Close model picker on outside click
   useEffect(() => {
     if (!modelOpen) return;
@@ -156,6 +233,9 @@ export default function ChatClient({
   const [busy, setBusy] = useState(false);
   const [memHint, setMemHint] = useState<{
     items: { text: string; kind: string; expires_at: number | null }[];
+    skippedDuplicate?: string[];
+    skippedLowValue?: string[];
+    merged?: string[];
   } | null>(null);
   const [eventToast, setEventToast] = useState<{
     title: string;
@@ -174,6 +254,10 @@ export default function ChatClient({
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const sendCountRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const isAtBottomRef = useRef(true);
+  const [isAtBottom, setIsAtBottom] = useState(true);
+  const scrollToAnchorRef = useRef(false);
 
   // ── Reply-to-highlight feature ──
   const [replyContext, setReplyContext] = useState<ReplyContext | null>(null);
@@ -324,7 +408,49 @@ export default function ChatClient({
       });
     });
   }
-  useEffect(scrollToBottom, [messages]);
+
+  // Track whether user is near the bottom of the chat
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const check = () => {
+      const threshold = 120;
+      const atBottom =
+        el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+      isAtBottomRef.current = atBottom;
+      setIsAtBottom(atBottom);
+    };
+    el.addEventListener("scroll", check, { passive: true });
+    check();
+    return () => el.removeEventListener("scroll", check);
+  }, []);
+
+  // Auto-scroll: anchor new user messages to top, or follow stream at bottom
+  useEffect(() => {
+    if (scrollToAnchorRef.current) {
+      scrollToAnchorRef.current = false;
+      requestAnimationFrame(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        const lastUser = el.querySelector(".msg.user:last-of-type");
+        if (lastUser) {
+          lastUser.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    } else if (isAtBottomRef.current) {
+      scrollToBottom();
+    }
+  }, [messages]);
+
+  function scrollToLastAssistantStart() {
+    const el = scrollRef.current;
+    if (!el) return;
+    const msgs = el.querySelectorAll(".msg.assistant");
+    const last = msgs[msgs.length - 1];
+    if (last) {
+      last.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
 
   // Keep the per-message event chips in sync with the calendar store, so they
   // persist across reloads and disappear if the event is deleted.
@@ -359,15 +485,134 @@ export default function ChatClient({
     ta.style.height = Math.min(ta.scrollHeight, 160) + "px";
   }
 
+  // ── Image attachments (vision models only) ──────────────────────────────
+  const MAX_IMAGES = 4;
+  const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB
+
+  // Drop any pending images if the user switches to a non-vision model.
+  useEffect(() => {
+    if (!modelHasVision) setImages([]);
+  }, [modelHasVision]);
+
+  // Global Escape key to close image lightbox
+  useEffect(() => {
+    if (!previewImage) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setPreviewImage(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewImage]);
+
+  // Drag-to-pan: window-level mousemove/mouseup while panning
+  useEffect(() => {
+    if (!isPanning) return;
+    function onMove(e: MouseEvent) {
+      const dx = e.clientX - panStartRef.current.x;
+      const dy = e.clientY - panStartRef.current.y;
+      dragDistRef.current = Math.abs(dx) + Math.abs(dy);
+      setPreviewTranslate({
+        x: panStartRef.current.tx + dx,
+        y: panStartRef.current.ty + dy,
+      });
+    }
+    function onUp() {
+      setIsPanning(false);
+    }
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [isPanning]);
+
+  function showPasteHint(msg: string) {
+    setPasteHint(msg);
+    setTimeout(() => setPasteHint(null), 4000);
+  }
+
+  function fileToDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+  }
+
+  const noVisionHint =
+    "This model can't read images. Switch to MiMo V2 Omni (Vision) to attach images.";
+
+  async function addImageFiles(files: File[]) {
+    const imgs = files.filter((f) => f.type.startsWith("image/"));
+    if (imgs.length === 0) return;
+    if (!supportsVision(model)) {
+      showPasteHint(noVisionHint);
+      return;
+    }
+    const accepted: string[] = [];
+    for (const f of imgs) {
+      if (f.size > MAX_IMAGE_BYTES) {
+        showPasteHint(`"${f.name || "image"}" is larger than 8 MB — skipped.`);
+        continue;
+      }
+      try {
+        accepted.push(await fileToDataUrl(f));
+      } catch {
+        /* ignore unreadable file */
+      }
+    }
+    if (accepted.length === 0) return;
+    setImages((prev) => {
+      if (prev.length + accepted.length > MAX_IMAGES) {
+        showPasteHint(`Up to ${MAX_IMAGES} images per message.`);
+      }
+      return [...prev, ...accepted].slice(0, MAX_IMAGES);
+    });
+  }
+
+  function onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const it of Array.from(items)) {
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length === 0) return; // plain text — let the default paste run
+    if (!supportsVision(model)) {
+      // Don't swallow the paste event; just tell the user why nothing attached.
+      showPasteHint(noVisionHint);
+      return;
+    }
+    e.preventDefault(); // we'll handle the image ourselves
+    void addImageFiles(files);
+  }
+
+  function removeImage(idx: number) {
+    setImages((prev) => prev.filter((_, i) => i !== idx));
+  }
+
   async function send(overrideText?: string) {
     const text = (overrideText !== undefined ? overrideText : input).trim();
-    if (!text || busy) return;
+    // Images only ride along with a normal user send, never the action buttons.
+    const attachImages = overrideText === undefined ? images : [];
+    if ((!text && attachImages.length === 0) || busy) return;
     setBusy(true);
     setMemHint(null);
     if (overrideText === undefined) {
       setInput("");
+      setImages([]);
       if (taRef.current) taRef.current.style.height = "auto";
     }
+    // Reset Web toggle after sending
+    setForceWeb(false);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     // Capture and clear reply context
     const currentReplyCtx = replyContext;
@@ -379,12 +624,21 @@ export default function ChatClient({
       {
         role: "user" as const,
         content: text,
-        meta: currentReplyCtx ? { replyContext: currentReplyCtx } : undefined,
+        meta:
+          currentReplyCtx || attachImages.length
+            ? {
+                ...(currentReplyCtx ? { replyContext: currentReplyCtx } : {}),
+                ...(attachImages.length ? { images: attachImages } : {}),
+              }
+            : undefined,
       },
       { role: "assistant" as const, content: "" },
     ];
     setMessages(next);
     const aiIdx = next.length - 1;
+    // Anchor: scroll the new user message to the top of viewport
+    // so previous messages fold above and AI response fills below
+    scrollToAnchorRef.current = true;
 
     let acc = "";
     let effectiveConvId = convId;
@@ -399,7 +653,7 @@ export default function ChatClient({
     if (typeof window !== "undefined") {
       const intent = detectReportIntent(text);
       if (intent.isReport && intent.startDate && intent.endDate) {
-        const entries = getDailyNotesByDateRange(
+        const entries = await getDailyNotesByDateRange(
           intent.startDate,
           intent.endDate,
         );
@@ -436,9 +690,13 @@ export default function ChatClient({
         message: text,
         model,
         thinking: effectiveThinking,
+        forceWeb,
       };
       if (currentReplyCtx) {
         body.replyContext = currentReplyCtx;
+      }
+      if (attachImages.length) {
+        body.images = attachImages;
       }
       if (reportNotes) {
         body.reportNotes = reportNotes;
@@ -447,6 +705,7 @@ export default function ChatClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
       if (!res.ok || !res.body) {
         const err = await res.text().catch(() => "Failed");
@@ -487,16 +746,19 @@ export default function ChatClient({
         updateMsg(aiIdx, acc);
       }
       succeeded = true;
-    } catch {
-      updateMsg(aiIdx, `⚠ Connection error`, {
-        model: getModelLabel(model),
-        modelId: model,
-        apiName: findModel(model)?.apiName ?? model,
-        thinking: effectiveThinking,
-        costTier: findModel(model)?.costTier,
-        durationMs: performance.now() - startTime,
-      });
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        updateMsg(aiIdx, `⚠ Connection error`, {
+          model: getModelLabel(model),
+          modelId: model,
+          apiName: findModel(model)?.apiName ?? model,
+          thinking: effectiveThinking,
+          costTier: findModel(model)?.costTier,
+          durationMs: performance.now() - startTime,
+        });
+      }
     } finally {
+      abortRef.current = null;
       const duration = performance.now() - startTime;
       const tokens = Math.ceil(acc.length / 4);
       updateMsg(aiIdx, acc || "⚠ No response", {
@@ -552,14 +814,18 @@ export default function ChatClient({
         message: userMsg.content,
         model,
         thinking: effectiveThinking,
+        forceWeb,
       };
       if (userMsg.meta?.replyContext) {
         body.replyContext = userMsg.meta.replyContext;
       }
+      const controller = new AbortController();
+      abortRef.current = controller;
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
       if (res.ok && res.body) {
         const reader = res.body.getReader();
@@ -573,6 +839,7 @@ export default function ChatClient({
       }
     } catch {
     } finally {
+      abortRef.current = null;
       const duration = performance.now() - startTime;
       updateMsg(msgIdx, acc || "⚠ No response", {
         model: getModelLabel(model),
@@ -592,6 +859,11 @@ export default function ChatClient({
       setBusy(false);
       router.refresh();
     }
+  }
+
+  function stopGeneration() {
+    abortRef.current?.abort();
+    abortRef.current = null;
   }
 
   function react(idx: number, val: "up" | "down") {
@@ -647,13 +919,38 @@ export default function ChatClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversationId: chatId }),
       }).then((x) => x.json());
-      if (r.saved?.length) {
+      if (r.calendarEvents?.length) {
+        const ev = r.calendarEvents[0];
+        window.dispatchEvent(new CustomEvent(EVENTS_CHANGED));
+        if (ev.id) {
+          const when = relativeLabel(ev.date);
+          const at = ev.time ? " · " + formatTime(ev.time) : "";
+          setEventToast({
+            title: ev.title,
+            type: "reminder",
+            when: when + at,
+            eventId: ev.id,
+          });
+          setTimeout(() => setEventToast(null), 8000);
+        }
+      }
+
+      if (r.saved?.length || r.merged?.length) {
         const items = r.saved.map((s: string, i: number) => ({
           text: s,
           kind: r.kinds?.[i] ?? "fundamental",
           expires_at: r.expiries?.[i] ?? null,
         }));
-        setMemHint({ items });
+        setMemHint({
+          items,
+          skippedDuplicate: r.skippedDuplicate?.length
+            ? r.skippedDuplicate
+            : undefined,
+          skippedLowValue: r.skippedLowValue?.length
+            ? r.skippedLowValue
+            : undefined,
+          merged: r.merged?.length ? r.merged : undefined,
+        });
         setTimeout(() => setMemHint(null), 8000);
       }
     } catch {}
@@ -788,7 +1085,28 @@ export default function ChatClient({
                     <span className="muted">…</span>
                   )
                 ) : (
-                  m.content
+                  <>
+                    {m.meta?.images && m.meta.images.length > 0 && (
+                      <div className="msg-images">
+                        {m.meta.images.map((src, ii) => (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            key={ii}
+                            src={src}
+                            alt={`attachment ${ii + 1}`}
+                            className="msg-image msg-image-clickable"
+                            onClick={() => {
+                              setPreviewImage(src);
+                              setPreviewZoom(1);
+                              setPreviewOrigin({ x: 50, y: 50 });
+                              setPreviewTranslate({ x: 0, y: 0 });
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {m.content}
+                  </>
                 )}
                 {m.role === "assistant" &&
                   m.content &&
@@ -810,67 +1128,124 @@ export default function ChatClient({
                     </Link>
                   )}
                 {m.meta && m.role === "assistant" && m.content && (
-                  <div className="msg-meta">
-                    {(() => {
-                      const parts: string[] = [];
-                      // Model label + API ID
-                      if (m.meta.model) {
-                        parts.push(m.meta.model);
-                        const apiName = m.meta.apiName || m.meta.modelId || "";
-                        if (apiName && apiName !== m.meta.model) {
-                          parts.push(`api: ${apiName}`);
+                  <>
+                    {/* Web search sources */}
+                    {m.meta.webSearchUsed &&
+                      m.meta.sources &&
+                      m.meta.sources.length > 0 && (
+                        <div className="msg-sources">
+                          <span className="msg-sources-label">🌐 Sources</span>
+                          {m.meta.sources.slice(0, 5).map((s, si) => (
+                            <a
+                              key={si}
+                              href={s.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="msg-source-link"
+                              title={s.title}
+                            >
+                              {si + 1}. {s.title || s.url}
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    {/* Web search error note - only show user-friendly message, not raw provider errors */}
+                    {m.meta.webSearchUsed &&
+                      !m.meta.sources?.length &&
+                      m.meta.error && (
+                        <div
+                          className="msg-sources msg-sources-error"
+                          style={{
+                            background: "var(--panel)",
+                            border: "1px solid var(--border)",
+                            color: "var(--muted)",
+                            padding: "8px 12px",
+                            borderRadius: "var(--radius-sm)",
+                            fontSize: "0.85em",
+                          }}
+                        >
+                          🌐 I couldn't retrieve live web results right now. Try
+                          a more specific query (e.g., "Makan Bergizi Gratis
+                          Indonesia latest news").
+                        </div>
+                      )}
+                    <div className="msg-meta">
+                      {(() => {
+                        const parts: string[] = [];
+                        // Model label + API ID
+                        if (m.meta.model) {
+                          parts.push(m.meta.model);
+                          const apiName =
+                            m.meta.apiName || m.meta.modelId || "";
+                          if (apiName && apiName !== m.meta.model) {
+                            parts.push(`api: ${apiName}`);
+                          }
                         }
-                      }
-                      // Thinking indicator
-                      if (m.meta.thinking) parts.push("Thinking: On");
-                      // Cost tier
-                      if (m.meta.costTier && m.meta.costTier !== "unknown") {
-                        const tierLabel =
-                          m.meta.costTier === "cheap"
-                            ? "💸"
-                            : m.meta.costTier === "medium"
-                              ? "💰"
-                              : m.meta.costTier === "expensive"
-                                ? "🧨"
-                                : "";
-                        if (tierLabel) {
+                        // Thinking indicator
+                        if (m.meta.thinking) parts.push("Thinking: On");
+                        // Cost tier
+                        if (m.meta.costTier && m.meta.costTier !== "unknown") {
+                          const tierLabel =
+                            m.meta.costTier === "cheap"
+                              ? "💸"
+                              : m.meta.costTier === "medium"
+                                ? "💰"
+                                : m.meta.costTier === "expensive"
+                                  ? "🧨"
+                                  : "";
+                          if (tierLabel) {
+                            parts.push(
+                              `${tierLabel} ${m.meta.costTier.charAt(0).toUpperCase() + m.meta.costTier.slice(1)}`,
+                            );
+                          }
+                        }
+                        // Fallback warning
+                        if (m.meta.fallbackReason) {
+                          parts.push(`⚠ Fallback: ${m.meta.fallbackReason}`);
+                        }
+                        // Web search status
+                        if (m.meta.webSearchUsed) {
+                          if (m.meta.expansionUsed) {
+                            parts.push(
+                              "🌐 Web search: retried with expanded queries",
+                            );
+                          } else if (m.meta.fallbackUsed) {
+                            parts.push("🌐 Web search: fallback to Wikipedia");
+                          } else if (m.meta.error && !m.meta.sources?.length) {
+                            parts.push("🌐 Web search: unavailable");
+                          } else {
+                            parts.push("🌐 Web search: completed");
+                          }
+                        }
+                        // Tokens
+                        if (m.meta.tokens != null) {
                           parts.push(
-                            `${tierLabel} ${m.meta.costTier.charAt(0).toUpperCase() + m.meta.costTier.slice(1)}`,
+                            `${m.meta.estimated ? "~" : ""}${m.meta.tokens.toLocaleString()} tokens`,
                           );
                         }
-                      }
-                      // Fallback warning
-                      if (m.meta.fallbackReason) {
-                        parts.push(`⚠ Fallback: ${m.meta.fallbackReason}`);
-                      }
-                      // Tokens
-                      if (m.meta.tokens != null) {
-                        parts.push(
-                          `${m.meta.estimated ? "~" : ""}${m.meta.tokens.toLocaleString()} tokens`,
-                        );
-                      }
-                      // Duration
-                      if (m.meta.durationMs != null) {
-                        parts.push(formatDuration(m.meta.durationMs));
-                      }
-                      // Timestamp
-                      const ts =
-                        m.meta.createdAt ||
-                        (m.meta.timestamp
-                          ? new Date(m.meta.timestamp).getTime()
-                          : null);
-                      if (ts) {
-                        parts.push(
-                          new Date(ts).toLocaleTimeString("en-US", {
-                            hour: "numeric",
-                            minute: "2-digit",
-                            hour12: true,
-                          }),
-                        );
-                      }
-                      return parts.join(" · ");
-                    })()}
-                  </div>
+                        // Duration
+                        if (m.meta.durationMs != null) {
+                          parts.push(formatDuration(m.meta.durationMs));
+                        }
+                        // Timestamp
+                        const ts =
+                          m.meta.createdAt ||
+                          (m.meta.timestamp
+                            ? new Date(m.meta.timestamp).getTime()
+                            : null);
+                        if (ts) {
+                          parts.push(
+                            new Date(ts).toLocaleTimeString("en-US", {
+                              hour: "numeric",
+                              minute: "2-digit",
+                              hour12: true,
+                            }),
+                          );
+                        }
+                        return parts.join(" · ");
+                      })()}
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -945,6 +1320,9 @@ export default function ChatClient({
                 )}
             </div>
           ))}
+          {messages.length > 0 && (
+            <div className="chat-anchor-spacer" aria-hidden="true" />
+          )}
         </div>
       </div>
 
@@ -972,7 +1350,14 @@ export default function ChatClient({
       )}
       {memHint && (
         <div className="memhint">
-          <span className="memhint-label">Memory added</span>
+          {memHint.items.length > 0 && (
+            <span className="memhint-label">Memory added</span>
+          )}
+          {memHint.merged && memHint.merged.length > 0 && (
+            <span className="memhint-label" style={{ color: "var(--accent)" }}>
+              Memory merged
+            </span>
+          )}
           {memHint.items.map((item, i) => (
             <span key={i} className="memhint-item">
               <span
@@ -990,6 +1375,15 @@ export default function ChatClient({
               )}
             </span>
           ))}
+          {memHint.skippedDuplicate && memHint.skippedDuplicate.length > 0 && (
+            <span className="memhint-item" style={{ opacity: 0.7 }}>
+              <span className="memhint-kind memhint-kind-temp">Dup</span>
+              <span className="memhint-text">
+                Skipped {memHint.skippedDuplicate.length} duplicate
+                {memHint.skippedDuplicate.length > 1 ? "s" : ""}
+              </span>
+            </span>
+          )}
           <span className="memhint-actions">
             <a href="/memory" className="memhint-link">
               Manage
@@ -1017,6 +1411,24 @@ export default function ChatClient({
 
       {/* Composer — model + think inside */}
       <div className="chat-composer-shell">
+        {/* Floating scroll button */}
+        {messages.length > 0 && (
+          <button
+            className="chat-scroll-btn"
+            onClick={() => {
+              if (isAtBottom) {
+                scrollToLastAssistantStart();
+              } else {
+                scrollToBottom();
+              }
+            }}
+            aria-label={
+              isAtBottom ? "Scroll to last response start" : "Scroll to bottom"
+            }
+          >
+            {isAtBottom ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+          </button>
+        )}
         <div className="chat-composer">
           {/* Reply preview above composer */}
           {replyContext && (
@@ -1025,17 +1437,44 @@ export default function ChatClient({
               onRemove={() => setReplyContext(null)}
             />
           )}
+          {/* Paste hint (e.g. non-vision model) */}
+          {pasteHint && <div className="composer-hint">{pasteHint}</div>}
+          {/* Attached image thumbnails */}
+          {images.length > 0 && (
+            <div className="composer-images">
+              {images.map((src, ii) => (
+                <div className="composer-image" key={ii}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={src} alt={`attachment ${ii + 1}`} />
+                  <button
+                    type="button"
+                    className="composer-image-remove"
+                    onClick={() => removeImage(ii)}
+                    title="Remove image"
+                    aria-label="Remove image"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea
             ref={taRef}
             className="chat-input"
             rows={1}
-            placeholder="Message ZeroArc…"
+            placeholder={
+              modelHasVision
+                ? "Message ZeroArc… (paste an image)"
+                : "Message ZeroArc…"
+            }
             value={input}
             onChange={(e) => {
               setInput(e.target.value);
               autoGrow();
             }}
             onKeyDown={onKeyDown}
+            onPaste={onPaste}
           />
           <div className="composer-footer">
             <div className="composer-left">
@@ -1050,14 +1489,16 @@ export default function ChatClient({
                 >
                   <span className="model-picker-body">
                     <span className="model-picker-emoji">
-                      {(() => {
-                        const m = findModel(model);
-                        return m?.mode === "thinking"
-                          ? "🧠"
-                          : m?.mode === "non-thinking"
-                            ? "💬"
-                            : "💬";
-                      })()}
+                      {aiProvider === "ollama"
+                        ? "🏠"
+                        : (() => {
+                            const m = findModel(model);
+                            return m?.mode === "thinking"
+                              ? "🧠"
+                              : m?.mode === "non-thinking"
+                                ? "💬"
+                                : "💬";
+                          })()}
                     </span>
                     <span className="model-picker-info">
                       <span className="model-picker-label">
@@ -1065,6 +1506,7 @@ export default function ChatClient({
                       </span>
                       <span className="model-picker-api-id">
                         {findModel(model)?.apiName ?? model}
+                        {aiProvider === "ollama" ? " · Local" : ""}
                       </span>
                     </span>
                   </span>
@@ -1192,17 +1634,170 @@ export default function ChatClient({
                   <span className="think-knob" />
                 </span>
               </label>
+
+              {/* ── Web toggle ── */}
+              <label
+                className="think-toggle"
+                title={
+                  forceWeb
+                    ? "Web search will be used for this message."
+                    : "Enable to force web search for the next message."
+                }
+              >
+                <span className="think-label">Web</span>
+                <span
+                  className={`think-track${forceWeb ? " on" : ""}`}
+                  onClick={() => setForceWeb((p) => !p)}
+                >
+                  <span className="think-knob" />
+                </span>
+              </label>
+
+              {/* ── Attach image (vision models only) ── */}
+              {modelHasVision && (
+                <>
+                  <button
+                    type="button"
+                    className="composer-attach-btn"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Attach image — or just paste (Ctrl+V) one"
+                    aria-label="Attach image"
+                  >
+                    <ImagePlus size={16} />
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      if (files.length) void addImageFiles(files);
+                      e.target.value = "";
+                    }}
+                  />
+                </>
+              )}
             </div>
-            <button
-              className="send-btn"
-              onClick={() => send()}
-              disabled={busy || !input.trim()}
-            >
-              {busy ? "…" : "Send"}
-            </button>
+            {busy ? (
+              <button
+                className="stop-btn"
+                onClick={stopGeneration}
+                aria-label="Stop generating"
+              >
+                <Square size={14} />
+                Stop
+              </button>
+            ) : (
+              <button
+                className="send-btn"
+                onClick={() => send()}
+                disabled={!input.trim() && images.length === 0}
+              >
+                Send
+              </button>
+            )}
           </div>
         </div>
       </div>
+
+      {/* ── Image Lightbox ── */}
+      {previewImage && (
+        <div
+          className="img-lightbox-overlay"
+          style={{
+            cursor: isPanning
+              ? "grabbing"
+              : previewZoom > 1
+                ? "grab"
+                : undefined,
+          }}
+          onClick={(e) => {
+            // Close when clicking the backdrop (not the image itself)
+            if (dragDistRef.current > 3) return;
+            if (e.target === e.currentTarget) setPreviewImage(null);
+          }}
+          onMouseDown={(e) => {
+            if (previewZoom > 1 && e.button === 0) {
+              e.preventDefault();
+              dragDistRef.current = 0;
+              panStartRef.current = {
+                x: e.clientX,
+                y: e.clientY,
+                tx: previewTranslate.x,
+                ty: previewTranslate.y,
+              };
+              setIsPanning(true);
+            }
+          }}
+          onWheel={(e) => {
+            e.preventDefault();
+            const delta = e.deltaY > 0 ? -0.15 : 0.15;
+            setPreviewZoom((z) => {
+              const next = Math.min(Math.max(z + delta, 0.2), 8);
+              // Update transform-origin to zoom towards cursor
+              const el = e.currentTarget;
+              if (!el) return next;
+              const rect = el.getBoundingClientRect();
+              const xPct = ((e.clientX - rect.left) / rect.width) * 100;
+              const yPct = ((e.clientY - rect.top) / rect.height) * 100;
+              setPreviewOrigin({ x: xPct, y: yPct });
+              return next;
+            });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setPreviewImage(null);
+          }}
+          tabIndex={-1}
+          autoFocus
+          role="dialog"
+          aria-label="Image preview"
+        >
+          {/* Close button */}
+          <button
+            className="img-lightbox-close"
+            onClick={() => setPreviewImage(null)}
+            title="Close (Esc)"
+            aria-label="Close image preview"
+          >
+            <X size={20} />
+          </button>
+
+          {/* Zoom indicator */}
+          <div className="img-lightbox-zoom">
+            {Math.round(previewZoom * 100)}%
+          </div>
+
+          {/* Reset zoom button */}
+          <button
+            className="img-lightbox-reset"
+            onClick={() => {
+              setPreviewZoom(1);
+              setPreviewOrigin({ x: 50, y: 50 });
+              setPreviewTranslate({ x: 0, y: 0 });
+            }}
+            title="Reset zoom"
+          >
+            1:1
+          </button>
+
+          {/* The image */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={previewImage}
+            alt="Preview"
+            className="img-lightbox-img"
+            style={{
+              transform: `translate(${previewTranslate.x}px, ${previewTranslate.y}px) scale(${previewZoom})`,
+              transformOrigin: `${previewOrigin.x}% ${previewOrigin.y}%`,
+              transition: isPanning ? "none" : undefined,
+            }}
+            draggable={false}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 }

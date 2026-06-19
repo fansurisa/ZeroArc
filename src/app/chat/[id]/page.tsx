@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import db, { getSetting } from "@/lib/db";
 import ChatClient from "@/components/ChatClient";
 import { DEFAULT_MODEL } from "@/lib/models";
@@ -8,9 +8,14 @@ export const dynamic = "force-dynamic";
 export default function ChatPage({ params }: { params: { id: string } }) {
   const id = Number(params.id);
   const conversation = db
-    .prepare("SELECT id, title FROM conversations WHERE id = ?")
-    .get(id) as { id: number; title: string } | undefined;
+    .prepare("SELECT id, title, source FROM conversations WHERE id = ?")
+    .get(id) as { id: number; title: string; source: string } | undefined;
   if (!conversation) notFound();
+
+  // Telegram conversations are read-only; redirect to the dedicated Telegram page.
+  if (conversation.source === "telegram") {
+    redirect("/telegram");
+  }
 
   const rows = db
     .prepare(

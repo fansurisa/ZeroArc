@@ -1,6 +1,12 @@
 "use client";
 
-import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Plus,
@@ -22,23 +28,19 @@ import {
   Search,
   Pencil,
   Trash2,
+  Bookmark,
+  CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 import { formatDisplay, getDateKey, isToday } from "@/lib/dates";
 import {
   loadNote,
   saveNote,
-  saveImage,
-  loadImage,
-  deleteImage,
-  loadLabels,
-  addLabel,
-  renameLabel,
-  DEFAULT_LABELS,
-  LABELS_CHANGED,
-  NOTES_CHANGED,
-  type DailyNoteLabel,
+  getDayNote,
+  flushPendingSaves,
+  uploadAttachment,
+  attachmentUrl,
 } from "@/lib/daily-notes";
-import LabelDeleteModal from "@/components/daily-notes/LabelDeleteModal";
 import { caretViewportPos } from "@/lib/caret";
 import { CalendarEvent } from "@/lib/calendar";
 import { useEventsForDate } from "@/lib/useEvents";
@@ -129,7 +131,8 @@ function uid() {
   return `b${++_uid}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-const IMG_MARKER = /^:::img:([^:]+):::$/;
+// Obsidian image embed on its own line: ![[attachments/<file>]] (or ![[<file>]]).
+const IMG_MARKER = /^!\[\[([^\]]+)\]\]$/;
 
 function parseBlocks(raw: string): NoteBlock[] {
   const text = raw.replace(/^─{3,}$/gm, "---");
@@ -143,14 +146,13 @@ function parseBlocks(raw: string): NoteBlock[] {
     } else {
       const imgMatch = line.match(IMG_MARKER);
       if (imgMatch) {
-        const imgId = imgMatch[1];
-        const src = loadImage(imgId);
-        if (src) {
-          blocks.push({ id: uid(), type: "text", content: buf.join("\n") });
-          blocks.push({ id: imgId, type: "image", src });
-          buf = [];
-        }
-        // silently skip lost images
+        // Resolve to the bare file name: ![[attachments/foo.png]] → foo.png.
+        // The block id IS the attachment file name, so it round-trips back to
+        // the same wikilink on serialize and renders via the attachment route.
+        const name = imgMatch[1].split("/").pop() || imgMatch[1];
+        blocks.push({ id: uid(), type: "text", content: buf.join("\n") });
+        blocks.push({ id: name, type: "image", src: attachmentUrl(name) });
+        buf = [];
       } else {
         buf.push(line);
       }
@@ -174,7 +176,7 @@ function serializeBlocks(blocks: NoteBlock[]): string {
     })
     .map((b) => {
       if (b.type === "divider") return "---";
-      if (b.type === "image") return `:::img:${b.id}:::`;
+      if (b.type === "image") return `![[${b.id}]]`;
       return (b as TextBlock).content;
     })
     .join("\n");
@@ -271,44 +273,6 @@ function wordDiff(orig: string, next: string): DiffPart[] {
 export default function NoteColumn({ date, isFocused }: Props) {
   const dateKey = getDateKey(date);
 
-  // ── Label tabs (pages) ────────────────────────────────────────────────────
-  // Global label list (shared across every day card) + the label active in THIS
-  // card. Content is stored per date + per label, so each day keeps independent
-  // content for the same label. Start from defaults to keep SSR markup stable,
-  // then hydrate the real list from localStorage in an effect.
-  const [labels, setLabels] = useState<DailyNoteLabel[]>(DEFAULT_LABELS);
-  const [activeLabel, setActiveLabel] = useState<string>("general");
-  const activeLabelRef = useRef(activeLabel);
-  activeLabelRef.current = activeLabel;
-
-  const tabsRef = useRef<HTMLDivElement>(null);
-  const measureRefs = useRef<Map<string, HTMLElement>>(new Map());
-  const [visibleCount, setVisibleCount] = useState(DEFAULT_LABELS.length);
-
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [dropdownSearch, setDropdownSearch] = useState("");
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const dropdownSearchRef = useRef<HTMLInputElement>(null);
-
-  const [adding, setAdding] = useState(false);
-  const [newLabel, setNewLabel] = useState("");
-  const addInputRef = useRef<HTMLInputElement>(null);
-
-  // Right-click context menu + rename + delete-confirmation modal.
-  const [ctxMenu, setCtxMenu] = useState<{
-    x: number;
-    y: number;
-    labelId: string;
-  } | null>(null);
-  const ctxMenuRef = useRef<HTMLDivElement>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState("");
-  const renameInputRef = useRef<HTMLInputElement>(null);
-  const [deleteLabelId, setDeleteLabelId] = useState<string | null>(null);
-
-  const activeLabelName =
-    labels.find((l) => l.id === activeLabel)?.name ?? "this day";
-
   // Block state — drives the editor structure
   const [blocks, setBlocks] = useState<NoteBlock[]>(() => parseBlocks(""));
   const blocksRef = useRef(blocks);
@@ -341,6 +305,14 @@ export default function NoteColumn({ date, isFocused }: Props) {
   const [activeAction, setActiveAction] = useState<Action | null>(null);
   const [diffParts, setDiffParts] = useState<DiffPart[]>([]);
   const [pendingResult, setPendingResult] = useState("");
+  const [rememberPhase, setRememberPhase] = useState<"idle" | "loading">(
+    "idle",
+  );
+  const [rememberToast, setRememberToast] = useState<{
+    message: string;
+    kind: "success" | "error";
+    badge?: string;
+  } | null>(null);
 
   // ── Slash state ──────────────────────────────────────────────────────────
   const [slashMenu, setSlashMenu] = useState<SlashMenu | null>(null);
@@ -430,187 +402,9 @@ export default function NoteColumn({ date, isFocused }: Props) {
       })
     : [];
 
-  // ── Label tab helpers ─────────────────────────────────────────────────────
-  // Hydrate the global label list and keep every card in sync. saveLabels()
-  // dispatches LABELS_CHANGED, and cross-tab edits fire the storage event.
-  useEffect(() => {
-    setLabels(loadLabels());
-    const sync = () => setLabels(loadLabels());
-    window.addEventListener(LABELS_CHANGED, sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener(LABELS_CHANGED, sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
-
-  // Fallback: if the active label was removed/invalid, drop back to General.
-  useEffect(() => {
-    if (!labels.some((l) => l.id === activeLabel)) setActiveLabel("general");
-  }, [labels, activeLabel]);
-
-  // A bulk content mutation (label migration) may have rewritten the content of
-  // the label this card is currently showing — reload from storage so the
-  // editor reflects the merge instead of overwriting it on the next keystroke.
-  useEffect(() => {
-    function onNotesChanged() {
-      historyRef.current = [];
-      redoRef.current = [];
-      setBlocks(parseBlocks(loadNote(dateKey, activeLabelRef.current)));
-    }
-    window.addEventListener(NOTES_CHANGED, onNotesChanged);
-    return () => window.removeEventListener(NOTES_CHANGED, onNotesChanged);
-  }, [dateKey]);
-
-  // Recompute how many pills fit before spilling into the overflow dropdown.
-  // Widths come from an off-screen measurer that always renders every label, so
-  // a hidden/overflowed label still has a known width.
-  const recomputeOverflow = useCallback(() => {
-    const container = tabsRef.current;
-    if (!container) return;
-    const total = container.clientWidth;
-    if (!total) return;
-    const GAP = 6;
-    const ADD_W = 30; // +Add button (or its input keeps similar footprint)
-    const DROPDOWN_W = 38; // overflow chevron button
-    const widths = labels.map(
-      (l) => measureRefs.current.get(l.id)?.offsetWidth ?? 0,
-    );
-    const sumAll = widths.reduce((acc, w) => acc + w + GAP, 0);
-    // Everything (pills + Add) fits → no dropdown needed.
-    if (sumAll + ADD_W <= total) {
-      setVisibleCount(labels.length);
-      return;
-    }
-    // Reserve room for the dropdown + Add button, then pack pills greedily.
-    const avail = total - ADD_W - DROPDOWN_W;
-    let used = 0;
-    let count = 0;
-    for (let i = 0; i < labels.length; i++) {
-      const w = widths[i] + GAP;
-      if (used + w <= avail) {
-        used += w;
-        count++;
-      } else break;
-    }
-    if (count < 1) count = 1; // always show at least one pill
-    setVisibleCount(count);
-  }, [labels]);
-
-  // Recompute on label changes and whenever the card resizes (window resize,
-  // sidebar collapse, focus mode — all change tabsRef's width).
-  useLayoutEffect(() => {
-    recomputeOverflow();
-    // Second pass next frame: focus-mode / sidebar toggles change the column
-    // width via a class applied in a parent effect that runs *after* this one,
-    // so the first sync measure can land on a transitional width.
-    const raf = requestAnimationFrame(recomputeOverflow);
-    const container = tabsRef.current;
-    if (!container || typeof ResizeObserver === "undefined") {
-      return () => cancelAnimationFrame(raf);
-    }
-    const ro = new ResizeObserver(() => recomputeOverflow());
-    ro.observe(container);
-    return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
-    };
-  }, [recomputeOverflow]);
-
-  // Close the overflow dropdown on outside click / Escape.
-  useEffect(() => {
-    if (!dropdownOpen) return;
-    function onDown(e: MouseEvent) {
-      if (!dropdownRef.current?.contains(e.target as Node))
-        setDropdownOpen(false);
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setDropdownOpen(false);
-    }
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [dropdownOpen]);
-
-  function selectLabel(id: string) {
-    setActiveLabel(id);
-    setDropdownOpen(false);
-    setDropdownSearch("");
-  }
-
-  // Close the label context menu on outside click / Escape.
-  useEffect(() => {
-    if (!ctxMenu) return;
-    function onDown(e: MouseEvent) {
-      if (!ctxMenuRef.current?.contains(e.target as Node)) setCtxMenu(null);
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setCtxMenu(null);
-    }
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [ctxMenu]);
-
-  function openLabelMenu(e: React.MouseEvent, labelId: string) {
-    e.preventDefault();
-    setDropdownOpen(false);
-    setCtxMenu({ x: e.clientX, y: e.clientY, labelId });
-  }
-
-  function startRename(labelId: string) {
-    const l = labels.find((x) => x.id === labelId);
-    setCtxMenu(null);
-    setRenameValue(l?.name ?? "");
-    setRenamingId(labelId);
-    setTimeout(() => renameInputRef.current?.select(), 0);
-  }
-
-  function commitRename() {
-    if (renamingId) renameLabel(renamingId, renameValue);
-    setLabels(loadLabels());
-    setRenamingId(null);
-    setRenameValue("");
-  }
-
-  function requestDelete(labelId: string) {
-    setCtxMenu(null);
-    setDeleteLabelId(labelId);
-  }
-
-  function commitNewLabel() {
-    const created = addLabel(newLabel);
-    if (created) {
-      setLabels(loadLabels()); // immediate; other cards sync via LABELS_CHANGED
-      setActiveLabel(created.id); // auto-select in this card
-    }
-    setNewLabel("");
-    setAdding(false);
-  }
-
-  // Visible pills = first N labels, but always keep the active one on screen.
-  const visibleLabels = (() => {
-    const head = labels.slice(0, visibleCount);
-    if (head.some((l) => l.id === activeLabel)) return head;
-    const active = labels.find((l) => l.id === activeLabel);
-    if (!active) return head;
-    return [...head.slice(0, Math.max(0, visibleCount - 1)), active];
-  })();
-  const visibleIds = new Set(visibleLabels.map((l) => l.id));
-  const overflowLabels = labels.filter((l) => !visibleIds.has(l.id));
-  const filteredOverflow = overflowLabels.filter((l) =>
-    l.name.toLowerCase().includes(dropdownSearch.trim().toLowerCase()),
-  );
-
   // ── Block helpers ────────────────────────────────────────────────────────
   function saveBlocks(next: NoteBlock[]) {
-    saveNote(dateKey, activeLabelRef.current, serializeBlocks(next));
+    saveNote(dateKey, serializeBlocks(next));
   }
 
   function updateTextContent(blockId: string, content: string) {
@@ -783,50 +577,78 @@ export default function NoteColumn({ date, isFocused }: Props) {
       const file = item.getAsFile();
       if (!file) break;
       const reader = new FileReader();
-      reader.onload = (ev) => {
-        const src = ev.target?.result as string;
-        if (!src) return;
-        const imgId = uid();
-        const ok = saveImage(imgId, src);
-        if (!ok) {
-          alert("Image too large to save (localStorage quota exceeded).");
+      reader.onload = async (ev) => {
+        const dataUrl = ev.target?.result as string;
+        if (!dataUrl) return;
+        // Save the image as a vault attachment file; the block id is the file
+        // name so it serializes to ![[attachments/<name>]] for Obsidian.
+        const res = await uploadAttachment(dateKey, dataUrl);
+        if (!res) {
+          alert("Failed to save image to the vault.");
           return;
         }
-        insertImageBlock(imgId, src);
+        insertImageBlock(res.name, res.url);
       };
       reader.readAsDataURL(file);
       break;
     }
   }
 
-  // ── Load note + cleanup on date change ───────────────────────────────────
+  // ── Load note on date / label change ─────────────────────────────────────
+  // Notes now live as .md files on disk (attachments are kept; orphaned image
+  // files are harmless and stay in the vault for Obsidian).
   useEffect(() => {
-    // Delete images that the user deleted from the note (they exist in some
-    // history snapshot but are no longer in the current blocks). We only do
-    // this on date-change so Ctrl+Z can still restore them until then.
-    // IMPORTANT: never delete images that ARE still in current blocks —
-    // the old check (deleting images in blocks but missing from history)
-    // was inverted and caused data loss on Fast Refresh / component remount.
-    setBlocks((prev) => {
-      const currentImageIds = new Set(
-        prev.filter((b) => b.type === "image").map((b) => b.id),
-      );
-      const deletedImageIds = new Set(
-        historyRef.current
-          .flatMap((snap) =>
-            snap.filter((b) => b.type === "image").map((b) => b.id),
-          )
-          .filter((id) => !currentImageIds.has(id)),
-      );
-      for (const id of deletedImageIds) deleteImage(id);
-      return prev; // state unchanged here; real load happens below
-    });
+    let cancelled = false;
     historyRef.current = [];
-    setBlocks(parseBlocks(loadNote(dateKey, activeLabel)));
+    redoRef.current = [];
     resetTransform();
     setSlashMenu(null);
     closeIdea();
-  }, [dateKey, activeLabel]); // eslint-disable-line react-hooks/exhaustive-deps
+    void (async () => {
+      // Persist any queued autosave before reading so we never load stale
+      // content right after switching dates.
+      await flushPendingSaves();
+      const text = await loadNote(dateKey);
+      if (!cancelled) setBlocks(parseBlocks(text));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [dateKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Two-way sync: pick up edits made directly in Obsidian ─────────────────
+  // When the window regains focus (e.g. after editing the file in Obsidian),
+  // re-read the day file. Only reload if the editor isn't being edited here and
+  // the on-disk content actually differs, so our own autosaves don't clobber
+  // the cursor / undo history.
+  useEffect(() => {
+    let cancelled = false;
+    async function refresh() {
+      if (editorRef.current?.contains(document.activeElement)) return;
+      const { content } = await getDayNote(dateKey);
+      if (cancelled) return;
+      const disk = content.trim();
+      const current = serializeBlocks(blocksRef.current).trim();
+      if (disk !== current) {
+        historyRef.current = [];
+        redoRef.current = [];
+        setBlocks(parseBlocks(disk));
+      }
+    }
+    function onFocus() {
+      void refresh();
+    }
+    function onVisible() {
+      if (document.visibilityState === "visible") void refresh();
+    }
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [dateKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Structural Ctrl+Z (block-level undo) ─────────────────────────────────
   useEffect(() => {
@@ -854,7 +676,7 @@ export default function NoteColumn({ date, isFocused }: Props) {
         historyRef.current = [...historyRef.current, blocksRef.current];
         redoRef.current = redoRef.current.slice(0, -1);
         setBlocks(snap);
-        saveNote(dateKey, activeLabelRef.current, serializeBlocks(snap));
+        saveNote(dateKey, serializeBlocks(snap));
         blockOpEpoch.current++;
         textChangedSinceBOp.current = false;
         // Restore focus to the first text block so the caret is visible.
@@ -890,7 +712,7 @@ export default function NoteColumn({ date, isFocused }: Props) {
       redoRef.current = [...redoRef.current, blocksRef.current];
       historyRef.current = historyRef.current.slice(0, -1);
       setBlocks(snap);
-      saveNote(dateKey, activeLabelRef.current, serializeBlocks(snap));
+      saveNote(dateKey, serializeBlocks(snap));
       blockOpEpoch.current++;
       textChangedSinceBOp.current = false;
       // Restore focus to the first text block so the caret is visible.
@@ -1066,6 +888,7 @@ export default function NoteColumn({ date, isFocused }: Props) {
     setActiveAction(null);
     setDiffParts([]);
     setPendingResult("");
+    setRememberPhase("idle");
   }
 
   // Insert text at [start,end) in the focused textarea (native undo history).
@@ -1112,6 +935,13 @@ export default function NoteColumn({ date, isFocused }: Props) {
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [tooltip, phase]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-dismiss remember toast after 3 seconds
+  useEffect(() => {
+    if (!rememberToast) return;
+    const timer = setTimeout(() => setRememberToast(null), 3000);
+    return () => clearTimeout(timer);
+  }, [rememberToast]);
 
   async function runTransform(action: Action, range?: [number, number]) {
     const ta = focusTaRef.current;
@@ -1160,6 +990,65 @@ export default function NoteColumn({ date, isFocused }: Props) {
     ta.setSelectionRange(start, end);
     document.execCommand("insertText", false, pendingResult);
     resetTransform();
+  }
+
+  async function runRemember() {
+    const ta = focusTaRef.current;
+    if (!ta || !selRange) return;
+    const [start, end] = selRange;
+    const text = ta.value.slice(start, end).trim();
+    if (text.length < 3) return;
+
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setRememberPhase("loading");
+
+    try {
+      const res = await fetch("/api/memory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: text, source: "manual" }),
+        signal: ctrl.signal,
+      });
+      const data = await res.json();
+
+      if (data.ok && data.memory) {
+        const badge =
+          data.memory.kind === "temporary" ? "Temporary" : "Fundamental";
+        setRememberToast({
+          message: "Saved to memory",
+          kind: "success",
+          badge,
+        });
+        resetTransform();
+      } else if (data.reason === "duplicate") {
+        setRememberToast({ message: "Already in memory", kind: "error" });
+        resetTransform();
+      } else if (data.reason === "low-value") {
+        setRememberToast({
+          message: "Text too short or low-value",
+          kind: "error",
+        });
+        resetTransform();
+      } else {
+        setRememberToast({
+          message: "Couldn't save to memory. Try again.",
+          kind: "error",
+        });
+        resetTransform();
+      }
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        setRememberToast({
+          message: "Couldn't save to memory. Try again.",
+          kind: "error",
+        });
+        resetTransform();
+      }
+    } finally {
+      setRememberPhase("idle");
+    }
   }
 
   // ── Slash helpers ────────────────────────────────────────────────────────
@@ -1578,151 +1467,6 @@ export default function NoteColumn({ date, isFocused }: Props) {
         </div>
       </div>
 
-      {/* ── Label tabs (pages) ── */}
-      <div className="note-tabs" ref={tabsRef}>
-        {/* off-screen measurer: every label at full width for overflow math */}
-        <div className="note-tabs-measure" aria-hidden="true">
-          {labels.map((l) => (
-            <span
-              key={l.id}
-              ref={(el) => {
-                if (el) measureRefs.current.set(l.id, el);
-                else measureRefs.current.delete(l.id);
-              }}
-              className="note-tab"
-            >
-              {l.name}
-            </span>
-          ))}
-        </div>
-
-        <div className="note-tabs-row">
-          {visibleLabels.map((l) =>
-            renamingId === l.id ? (
-              <input
-                key={l.id}
-                ref={renameInputRef}
-                autoFocus
-                className="note-tab-add-input"
-                value={renameValue}
-                onChange={(e) => setRenameValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitRename();
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    setRenamingId(null);
-                    setRenameValue("");
-                  }
-                }}
-                onBlur={commitRename}
-              />
-            ) : (
-              <button
-                key={l.id}
-                className={`note-tab${l.id === activeLabel ? " active" : ""}`}
-                onClick={() => selectLabel(l.id)}
-                onContextMenu={(e) => openLabelMenu(e, l.id)}
-              >
-                {l.name}
-              </button>
-            ),
-          )}
-
-          {overflowLabels.length > 0 && (
-            <div className="note-tabs-dropdown" ref={dropdownRef}>
-              <button
-                className={`note-tab note-tab-more${
-                  overflowLabels.some((l) => l.id === activeLabel)
-                    ? " active"
-                    : ""
-                }`}
-                onClick={() => {
-                  setDropdownSearch("");
-                  setDropdownOpen((v) => !v);
-                }}
-                title="More labels"
-                aria-label="More labels"
-              >
-                <ChevronDown size={13} />
-                <span className="ntm-count">{overflowLabels.length}</span>
-              </button>
-              {dropdownOpen && (
-                <div className="note-tabs-menu">
-                  <div className="ntm-search">
-                    <Search size={13} />
-                    <input
-                      ref={dropdownSearchRef}
-                      autoFocus
-                      value={dropdownSearch}
-                      onChange={(e) => setDropdownSearch(e.target.value)}
-                      placeholder="Search labels…"
-                    />
-                  </div>
-                  <div className="ntm-list">
-                    {filteredOverflow.length === 0 ? (
-                      <div className="ntm-empty">No labels found</div>
-                    ) : (
-                      filteredOverflow.map((l) => (
-                        <button
-                          key={l.id}
-                          className={`ntm-item${
-                            l.id === activeLabel ? " active" : ""
-                          }`}
-                          onClick={() => selectLabel(l.id)}
-                          onContextMenu={(e) => openLabelMenu(e, l.id)}
-                        >
-                          <span className="ntm-item-name">{l.name}</span>
-                          {l.id === activeLabel && <Check size={12} />}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {adding ? (
-            <input
-              ref={addInputRef}
-              autoFocus
-              className="note-tab-add-input"
-              value={newLabel}
-              onChange={(e) => setNewLabel(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitNewLabel();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  setNewLabel("");
-                  setAdding(false);
-                }
-              }}
-              onBlur={() => {
-                if (newLabel.trim()) commitNewLabel();
-                else {
-                  setNewLabel("");
-                  setAdding(false);
-                }
-              }}
-              placeholder="Label name"
-            />
-          ) : (
-            <button
-              className="note-tab-add"
-              onClick={() => setAdding(true)}
-              title="Add label"
-              aria-label="Add label"
-            >
-              <Plus size={14} />
-            </button>
-          )}
-        </div>
-      </div>
-
       {/* ── Block editor ── */}
       <div
         ref={editorRef}
@@ -1853,6 +1597,31 @@ export default function NoteColumn({ date, isFocused }: Props) {
                 {label}
               </button>
             ))}
+          {phase === "idle" && rememberPhase !== "loading" && (
+            <>
+              <span className="ntt-sep" />
+              <button
+                className="ntt-btn ntt-remember-btn"
+                onClick={runRemember}
+                title="Save selected text to memory"
+              >
+                <Bookmark size={12} />
+                <span>Remember this</span>
+              </button>
+            </>
+          )}
+          {phase === "idle" && rememberPhase === "loading" && (
+            <>
+              <span className="ntt-sep" />
+              <button className="ntt-btn ntt-active" disabled>
+                <span className="ntt-dots">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              </button>
+            </>
+          )}
           {phase === "loading" &&
             ACTIONS.map(({ key, label }) => (
               <button
@@ -1871,6 +1640,15 @@ export default function NoteColumn({ date, isFocused }: Props) {
                 )}
               </button>
             ))}
+          {phase === "loading" && (
+            <>
+              <span className="ntt-sep" />
+              <button className="ntt-btn" disabled>
+                <Bookmark size={12} />
+                <span>Remember this</span>
+              </button>
+            </>
+          )}
           {phase === "preview" && (
             <div className="ntt-preview">
               <div className="ntt-diff-text">
@@ -2257,6 +2035,31 @@ export default function NoteColumn({ date, isFocused }: Props) {
             />
           );
         })()}
+
+      {/* ── Remember-this toast (portaled to body for fixed positioning) ── */}
+      {rememberToast &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className={`mem-toast${rememberToast.kind === "error" ? " mem-toast-error" : ""}`}
+            role="status"
+          >
+            {rememberToast.kind === "error" ? (
+              <AlertCircle size={14} />
+            ) : (
+              <CheckCircle2 size={14} />
+            )}
+            <span>{rememberToast.message}</span>
+            {rememberToast.badge && (
+              <span
+                className={`memhint-kind memhint-kind-${rememberToast.badge === "Temporary" ? "temp" : "fund"}`}
+              >
+                {rememberToast.badge}
+              </span>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

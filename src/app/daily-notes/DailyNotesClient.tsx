@@ -62,7 +62,13 @@ export default function DailyNotesClient() {
   const dateKey = getDateKey(selectedDate);
   const [zenText, setZenText] = useState("");
   useEffect(() => {
-    setZenText(loadNote(dateKey, "general"));
+    let cancelled = false;
+    void loadNote(dateKey, "general").then((t) => {
+      if (!cancelled) setZenText(t);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [dateKey]);
 
   function handleZenChange(e: React.ChangeEvent<HTMLTextAreaElement>) {

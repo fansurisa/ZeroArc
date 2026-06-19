@@ -1,7 +1,7 @@
 # ZeroArc — Design System
 
 > Canonical design tokens, component patterns, and accessibility rules.
-> Theme definitions live in `src/app/globals.css` lines 1–52.
+> Theme definitions live in `src/app/globals.css`; the authoritative final token layer is near the bottom of the file.
 >
 > ⚠️ **Keep in sync:** when you add/change/remove a CSS custom property in
 > `globals.css`, update the Design Tokens table below. Both files must agree.
@@ -15,21 +15,43 @@ All colors, spacing, and radii are CSS custom properties defined in `:root` (lig
 
 | Token | Light | Dark | Usage |
 |---|---|---|---|
-| `--bg` | `#f8f9fa` | `#0d1117` | Page background |
-| `--panel` | `#fff` | `#161b22` | Card / panel background |
-| `--panel-2` | `#f1f3f5` | `#1c2129` | Secondary surface |
-| `--border` | `#dee2e6` | `#30363d` | Borders |
-| `--text` | `#212529` | `#e6edf3` | Primary text |
-| `--muted` | `#6c757d` | `#7d8590` | Secondary / muted text |
-| `--accent` | `#4263eb` | `#58a6ff` | Interactive accent |
-| `--accent-2` | `#7950f2` | `#a371f7` | Secondary accent (purple) |
-| `--danger` | `#e03131` | `#f85149` | Destructive actions |
-| `--danger-bg` | `#fff5f5` | `rgba(248,81,73,0.08)` | Danger hover background |
-| `--shadow-sm` | `0 1px 2px rgba(0,0,0,0.04)` | `0 1px 2px rgba(0,0,0,0.2)` | Subtle elevation |
-| `--shadow` | `0 2px 8px rgba(0,0,0,0.06)` | `0 2px 12px rgba(0,0,0,0.25)` | Card / modal elevation |
-| `--radius` | `12px` | — | Card border radius |
-| `--radius-sm` | `8px` | — | Small element radius |
-| `--transition` | `0.2s ease` | — | Default transition |
+| `--bg` | `#f3f4f6` | `#181c23` | Page background |
+| `--panel` | `#fbfbfc` | `#1f242d` | Card / panel background |
+| `--panel-2` | `#eef0f3` | `#262d37` | Secondary surface / segmented-control track |
+| `--surface` | `#fbfbfc` | `rgba(255,255,255,0.045)` | Translucent/elevated surface |
+| `--surface-soft` | `#f1f3f6` | `rgba(255,255,255,0.07)` | Hover surface |
+| `--surface-solid` | `#fbfbfc` | `#1a1f27` | Solid panels that need consistent contrast |
+| `--card-bg` | `#fbfbfc` | `rgba(255,255,255,0.035)` | Card background |
+| `--card-border` | `#cfd5de` | `rgba(255,255,255,0.12)` | Card border |
+| `--border` | `#cbd1da` | `rgba(255,255,255,0.14)` | Standard dividers / grid lines |
+| `--border-strong` | `#b7bfcb` | `rgba(255,255,255,0.24)` | Emphasized dividers / active borders |
+| `--border-card` | `#cfd5de` | `rgba(255,255,255,0.14)` | Card-compatible border alias |
+| `--text` | `#2d323b` | `#d6dde7` | Primary text |
+| `--text-primary` | `#2d323b` | `#d6dde7` | Primary text alias |
+| `--text-secondary` | `#505865` | `#aeb7c4` | Secondary labels / metadata |
+| `--text-muted` | `#68727f` | `#98a2b0` | Muted labels that still need readable contrast |
+| `--muted` | `#68727f` | `#98a2b0` | Muted text alias |
+| `--accent` | `#272c34` | `#d4dae2` | Monochrome primary action/accent |
+| `--accent-2` | `#454b56` | `#a4acb8` | Secondary accent |
+| `--accent-soft` | `rgba(39,44,52,0.06)` | `rgba(255,255,255,0.09)` | Soft accent fills |
+| `--hl` | `#3b6ef5` | `#5b86f7` | Blue highlight for today/active date states |
+| `--hl-soft` | `rgba(59,110,245,0.1)` | `rgba(91,134,247,0.16)` | Soft highlight fill |
+| `--hl-border` | `rgba(59,110,245,0.35)` | `rgba(91,134,247,0.4)` | Highlight borders |
+| `--hover-bg` | `#f1f3f6` | `rgba(255,255,255,0.06)` | Hover state background |
+| `--hover-border` | `#cfd4dc` | `rgba(255,255,255,0.14)` | Hover border |
+| `--active-bg` | `#e8ebf0` | `rgba(255,255,255,0.04)` | Pressed/active background |
+| `--focus-ring` | `rgba(59,110,245,0.45)` | `rgba(91,134,247,0.5)` | Keyboard focus ring |
+| `--danger` | `#e5484d` | `#f85149` | Destructive actions |
+| `--danger-bg` | `rgba(229,72,77,0.08)` | `rgba(248,81,73,0.1)` | Danger hover background |
+| `--shadow-sm` | `0 1px 2px rgba(16,24,40,0.05)` | `0 1px 2px rgba(0,0,0,0.3)` | Subtle elevation |
+| `--shadow` | `0 4px 16px rgba(16,24,40,0.08)` | `0 4px 16px rgba(0,0,0,0.4)` | Card / modal elevation |
+| `--shadow-soft` | `0 6px 22px rgba(16,24,40,0.08)` | `0 8px 28px rgba(0,0,0,0.45)` | Soft elevated panels |
+| `--shadow-card` | `0 1px 3px rgba(16,24,40,0.05), 0 1px 2px rgba(16,24,40,0.04)` | `0 1px 2px rgba(0,0,0,0.35)` | Cards / calendar surfaces |
+| `--shadow-card-hover` | `0 10px 28px rgba(16,24,40,0.1)` | `0 10px 28px rgba(0,0,0,0.5)` | Hovered cards |
+| `--shadow-modal` | `0 24px 64px rgba(16,24,40,0.18)` | `0 24px 64px rgba(0,0,0,0.6)` | Modal / floating surfaces |
+| `--radius` | `16px` | — | Card border radius |
+| `--radius-sm` | `10px` | — | Small element radius |
+| `--transition` | `200ms cubic-bezier(0.4,0,0.2,1)` | — | Default transition |
 
 ---
 
@@ -46,6 +68,7 @@ selection control. **All** of these components share the same active style:
 - `day-btn`
 - `gs-tab`
 - `mem-tab`
+- `cal-view-switch button`
 
 ```css
 .active {
@@ -79,7 +102,7 @@ color: var(--text);
 
 ```css
 :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
 }
 ```
@@ -119,13 +142,38 @@ containers.
 }
 ```
 
+### Sidebar button rules
+
+The `.sidebar-new-btn` must never use:
+- `background: var(--accent)` — the monochrome accent token is too light in dark mode
+- `color: #fff` — white text only works on dark backgrounds; the sidebar uses dark surfaces
+- `--btn-primary-bg` / `--btn-primary-fg` — reserved for `.btn` primary actions and user message bubbles
+
+Instead, always use:
+
+```css
+.sidebar-new-btn {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+}
+.sidebar-new-btn:hover {
+    background: var(--panel);
+    color: var(--text);
+}
+```
+
+A readability guard in `globals.css` (bottom of file) uses `!important`
+on `[data-theme="dark"] .sidebar-new-btn` to prevent regressions. If
+you add new dark-mode sidebar overrides, they must match this pattern.
+
 ---
 
 ## Theme Files
 
 | File | Purpose |
 |---|---|
-| `src/app/globals.css` (L1–52) | CSS custom property definitions |
+| `src/app/globals.css` | CSS custom property definitions and final theme override layer |
 | `src/components/ThemeToggle.tsx` | Light/dark toggle in sidebar |
 | `src/app/layout.tsx` | Applies `data-theme` attribute to `<html>` |
 

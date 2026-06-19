@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import db from "@/lib/db";
 import {
   getMemories,
   deleteMemory,
@@ -12,6 +13,9 @@ import {
   classifyMemory,
   suggestExpiry,
   migrateExistingMemories,
+  findDuplicateGroups,
+  findSimilarMemory,
+  isLowValueMemory,
 } from "@/lib/memory";
 
 export const runtime = "nodejs";
@@ -49,6 +53,11 @@ export async function GET(req: NextRequest) {
       status: m.status,
       completed_at: m.completed_at,
       created_at: m.created_at,
+      updated_at: m.updated_at ?? null,
+      merged_into_id: m.merged_into_id ?? null,
+      confidence: m.confidence ?? null,
+      source: m.source ?? null,
+      review_reason: m.review_reason ?? null,
     })),
   );
 }
@@ -62,6 +71,33 @@ export async function POST(req: NextRequest) {
   if (action === "migrate") {
     const result = migrateExistingMemories();
     return NextResponse.json(result);
+  }
+
+  if (action === "cleanup") {
+    const { confirmedIds, archiveIds } = body;
+    if (confirmedIds && Array.isArray(confirmedIds)) {
+      // Merge duplicates: keep confirmedId, archive the rest
+      const keepId = Number(confirmedIds[0]);
+      for (let i = 1; i < confirmedIds.length; i++) {
+        const dupId = Number(confirmedIds[i]);
+        if (dupId === keepId) continue;
+        db.prepare(
+          "UPDATE memories SET status = 'expired', merged_into_id = ?, updated_at = ? WHERE id = ?",
+        ).run(keepId, Date.now(), dupId);
+      }
+      return NextResponse.json({ ok: true });
+    }
+    if (archiveIds && Array.isArray(archiveIds)) {
+      for (const id of archiveIds) {
+        db.prepare(
+          "UPDATE memories SET status = 'expired', updated_at = ? WHERE id = ?",
+        ).run(Date.now(), Number(id));
+      }
+      return NextResponse.json({ ok: true });
+    }
+    // No action: just return duplicate groups for review
+    const groups = findDuplicateGroups();
+    return NextResponse.json({ groups });
   }
 
   if (action === "move") {
@@ -116,17 +152,40 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Default: add memory ──
-  const { content, kind, expires_at } = body;
+  const { content, kind, expires_at, source } = body;
   if (typeof content === "string" && content.trim()) {
+    const clean = content.trim();
+
+    if (isLowValueMemory(clean)) {
+      return NextResponse.json({ ok: false, reason: "low-value" });
+    }
+
+    const duplicate = findSimilarMemory(
+      clean,
+      getMemories({ status: "active-only" }),
+    );
+    if (duplicate) {
+      return NextResponse.json({
+        ok: false,
+        reason: "duplicate",
+        memory: duplicate,
+      });
+    }
+
     const detectedKind =
       kind === "temporary" || kind === "fundamental"
         ? kind
-        : classifyMemory(content);
+        : classifyMemory(clean);
     const detectedExpiry =
       detectedKind === "temporary"
-        ? (expires_at ?? suggestExpiry(content))
+        ? (expires_at ?? suggestExpiry(clean))
         : null;
-    const result = addMemory(content, detectedKind, detectedExpiry);
+    const result = addMemory(
+      clean,
+      detectedKind,
+      detectedExpiry,
+      typeof source === "string" ? source : "manual",
+    );
     return NextResponse.json(
       result ? { ok: true, memory: result } : { ok: false },
     );

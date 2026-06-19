@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { deepseekComplete } from "@/lib/deepseek";
+import { getActiveProvider } from "@/lib/ai/providers";
 
 const PROMPTS: Record<string, string> = {
   rephrase:
@@ -16,7 +16,8 @@ export async function POST(req: NextRequest) {
     if (!text || !action || !PROMPTS[action]) {
       return NextResponse.json({ error: "Invalid request" }, { status: 400 });
     }
-    const result = await deepseekComplete([
+    const provider = getActiveProvider();
+    const result = await provider.chatComplete([
       { role: "user", content: `${PROMPTS[action]}\n\n${text}` },
     ]);
     return NextResponse.json({ result: result.trim() });

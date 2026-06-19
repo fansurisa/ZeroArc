@@ -14,7 +14,7 @@
 // ── Types ─────────────────────────────────────────────────────────────────
 
 export type AIModel = {
-  provider: "deepseek" | "openrouter" | "custom";
+  provider: "deepseek" | "openrouter" | "custom" | "mimo" | "ollama";
   label: string;
   modelId: string;
   /** The exact model ID sent to the API. Usually same as modelId. */
@@ -24,6 +24,8 @@ export type AIModel = {
   mode: "non-thinking" | "thinking";
   supportsThinking: boolean;
   supportsToolCalling?: boolean;
+  /** Model accepts image inputs (multimodal vision). */
+  supportsVision?: boolean;
   contextWindow?: number;
   maxOutputTokens?: number;
   maxCotTokens?: number;
@@ -146,12 +148,116 @@ export const MODELS: ModelDef[] = DEEPSEEK_MODELS.map((m) => ({
   supportsThinking: m.supportsThinking,
 }));
 
+/** Lightweight model list for MiMo provider. */
+let _mimoModelDefs: ModelDef[] | null = null;
+export function getMimoModelDefs(): ModelDef[] {
+  if (!_mimoModelDefs) {
+    _mimoModelDefs = MIMO_MODELS.map((m) => ({
+      id: m.modelId,
+      label: m.label,
+      supportsThinking: m.supportsThinking,
+    }));
+  }
+  return _mimoModelDefs;
+}
+
+/** @deprecated Use getMimoModelDefs() instead */
+export const MIMO_MODEL_DEFS: ModelDef[] = [];
+
 export const DEFAULT_MODEL = "deepseek-v4-flash";
+
+// ── Official MiMo (Xiaomi) models ─────────────────────────────────────
+
+const MIMO_DEFAULT_BASE_MODEL = "mimo-v2.5-pro";
+
+export const MIMO_MODELS: AIModel[] = [
+  {
+    provider: "mimo",
+    label: "MiMo V2.5 Pro",
+    modelId: "mimo-v2.5-pro",
+    apiName: "mimo-v2.5-pro",
+    description:
+      "Latest flagship MiMo model. Strong reasoning, math, code, and general tasks.",
+    category: "reasoning",
+    mode: "thinking",
+    supportsThinking: true,
+    costTier: "cheap",
+    speedTier: "fast",
+    performanceTier: "strong",
+    recommendedFor: ["Reasoning", "Math", "Code", "Logic", "General"],
+    badges: ["🧠 Thinking", "⚡ Fast", "💸 Cheap", "⭐ Default"],
+  },
+  {
+    provider: "mimo",
+    label: "MiMo V2.5",
+    modelId: "mimo-v2.5",
+    apiName: "mimo-v2.5",
+    description:
+      "General-purpose MiMo V2.5 chat model. Fast, balanced everyday assistant.",
+    category: "chat",
+    mode: "non-thinking",
+    supportsThinking: false,
+    costTier: "cheap",
+    speedTier: "fast",
+    performanceTier: "strong",
+    recommendedFor: ["Daily chat", "Writing", "General"],
+    badges: ["💬 Chat", "⚡ Fast", "💸 Cheap"],
+  },
+  {
+    provider: "mimo",
+    label: "MiMo V2 Omni (Vision)",
+    modelId: "mimo-v2-omni",
+    apiName: "mimo-v2-omni",
+    description:
+      "Multimodal MiMo model. Handles text and images — paste a screenshot to ask about it.",
+    category: "chat",
+    mode: "non-thinking",
+    supportsThinking: false,
+    supportsVision: true,
+    maxOutputTokens: 16384,
+    costTier: "cheap",
+    speedTier: "fast",
+    performanceTier: "good",
+    recommendedFor: ["Images", "Screenshots", "Multimodal", "Chat"],
+    badges: ["👁 Vision", "🌐 Multimodal", "⚡ Fast", "💸 Cheap"],
+  },
+  {
+    provider: "mimo",
+    label: "MiMo V2 Flash",
+    modelId: "mimo-v2-flash",
+    apiName: "mimo-v2-flash",
+    description: "Fast lightweight MiMo model. Best for quick responses.",
+    category: "chat",
+    mode: "non-thinking",
+    supportsThinking: false,
+    costTier: "cheap",
+    speedTier: "fast",
+    performanceTier: "good",
+    recommendedFor: ["Speed", "Quick chat", "Simple tasks"],
+    badges: ["⚡ Fastest", "💸 Cheap"],
+  },
+  {
+    provider: "mimo",
+    label: "MiMo V2 Pro",
+    modelId: "mimo-v2-pro",
+    apiName: "mimo-v2-pro",
+    description:
+      "Previous-generation Pro reasoning model. Still solid for logic and code.",
+    category: "reasoning",
+    mode: "thinking",
+    supportsThinking: true,
+    costTier: "cheap",
+    speedTier: "fast",
+    performanceTier: "good",
+    recommendedFor: ["Reasoning", "Code"],
+    badges: ["🧠 Thinking", "💸 Cheap"],
+  },
+];
 
 // ── Lookup helpers ────────────────────────────────────────────────────────
 
 /** Flat list of all configured models (used by model selector). */
-let _models: AIModel[] = [...DEEPSEEK_MODELS];
+let _models: AIModel[] = [...DEEPSEEK_MODELS, ...MIMO_MODELS];
 
 export function getAllModels(): AIModel[] {
   return _models;
@@ -186,6 +292,33 @@ export function mergeDynamicModels(remoteIds: string[]): void {
   }
 }
 
+/** Merge Ollama models into the registry. Replaces any previous Ollama entries. */
+export function mergeOllamaModels(modelIds: string[]): void {
+  // Remove previous Ollama entries
+  _models = _models.filter((m) => m.provider !== "ollama");
+  for (const id of modelIds) {
+    if (!id) continue;
+    const label = id.includes(":")
+      ? id.replace(/:.*/, "") + " " + id.split(":")[1]!.toUpperCase()
+      : id;
+    _models.push({
+      provider: "ollama",
+      label,
+      modelId: id,
+      apiName: id,
+      description: "Local model running via Ollama.",
+      category: "chat",
+      mode: "non-thinking",
+      supportsThinking: false,
+      costTier: "cheap",
+      performanceTier: "unknown",
+      speedTier: "unknown",
+      recommendedFor: ["Local chat", "Privacy"],
+      badges: ["🏠 Local", "💸 Free", "🔒 Private"],
+    });
+  }
+}
+
 /** Find a model by its id (checks dynamic + static lists). */
 export function findModel(modelId: string): AIModel | undefined {
   return _models.find((m) => m.modelId === modelId);
@@ -204,6 +337,11 @@ export function isValidModel(modelId: string): boolean {
 /** Return whether the given model supports reasoning / thinking mode. */
 export function supportsThinking(modelId: string): boolean {
   return findModel(modelId)?.supportsThinking ?? false;
+}
+
+/** Return whether the given model accepts image inputs (vision). */
+export function supportsVision(modelId: string): boolean {
+  return findModel(modelId)?.supportsVision ?? false;
 }
 
 /** Return the model category. */

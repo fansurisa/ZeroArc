@@ -25,11 +25,20 @@ export default function LabelDeleteModal({
   onClose,
   onDeleted,
 }: Props) {
-  // Snapshot affected dates once on open (content can't change while modal is up).
-  const [affectedDates] = useState<string[]>(() =>
-    datesWithNotesForLabel(label.id),
-  );
-  const hasNotes = affectedDates.length > 0;
+  // Look up affected dates on open (now an async disk scan). null = still loading.
+  const [affectedDates, setAffectedDates] = useState<string[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void datesWithNotesForLabel(label.id).then((d) => {
+      if (!cancelled) setAffectedDates(d);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [label.id]);
+  const loading = affectedDates === null;
+  const affectedCount = affectedDates?.length ?? 0;
+  const hasNotes = affectedCount > 0;
 
   const targets = labels.filter((l) => l.id !== label.id);
   // Safe default: move notes to another label.
@@ -54,12 +63,15 @@ export default function LabelDeleteModal({
       !!targetId &&
       targetId !== label.id &&
       labels.some((l) => l.id === targetId));
-  const canConfirm = nameMatches && targetValid;
+  const [busy, setBusy] = useState(false);
+  const canConfirm = nameMatches && targetValid && !loading && !busy;
 
-  function confirm() {
+  async function confirm() {
     if (!canConfirm) return;
-    if (hasNotes && mode === "move") migrateLabelNotes(label.id, targetId);
-    if (deleteLabel(label.id)) onDeleted(label.id);
+    setBusy(true);
+    if (hasNotes && mode === "move") await migrateLabelNotes(label.id, targetId);
+    if (await deleteLabel(label.id)) onDeleted(label.id);
+    setBusy(false);
     onClose();
   }
 
@@ -87,14 +99,18 @@ export default function LabelDeleteModal({
         </div>
 
         <div className="ldm-body">
-          {hasNotes ? (
+          {loading ? (
+            <div className="ldm-alert info">
+              <Info size={16} />
+              <p>Checking for notes under this label…</p>
+            </div>
+          ) : hasNotes ? (
             <div className="ldm-alert danger">
               <AlertTriangle size={16} />
               <p>
                 This label contains notes on{" "}
                 <strong>
-                  {affectedDates.length}{" "}
-                  {affectedDates.length === 1 ? "day" : "days"}
+                  {affectedCount} {affectedCount === 1 ? "day" : "days"}
                 </strong>
                 . Deleting it affects every Daily Note — choose what happens to
                 those notes below.

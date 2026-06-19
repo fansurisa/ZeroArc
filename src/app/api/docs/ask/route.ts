@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { searchChunks } from "@/lib/rag";
-import { deepseekComplete, ChatMessage } from "@/lib/deepseek";
+import type { ChatMessage } from "@/lib/ai/providers";
+import { getActiveProvider } from "@/lib/ai/providers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,7 +47,8 @@ export async function POST(req: NextRequest) {
 
   let answer = "";
   try {
-    answer = await deepseekComplete(messages);
+    const provider = getActiveProvider();
+    answer = await provider.chatComplete(messages);
   } catch (e: any) {
     const msg =
       e?.message === "NO_API_KEY"

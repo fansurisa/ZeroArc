@@ -30,6 +30,8 @@ type Props = {
   event?: CalendarEvent | null;
   /** When set (and no `event`), open the form to create on this date. */
   createForDate?: string;
+  /** Optional initial time when creating from a timeline slot. */
+  createForTime?: string;
   onClose: () => void;
 };
 
@@ -39,14 +41,19 @@ const TYPE_META: Record<EventType, { label: string; Icon: typeof Bell }> = {
   task: { label: "Task", Icon: CheckSquare },
 };
 
-export default function EventModal({ event, createForDate, onClose }: Props) {
+export default function EventModal({
+  event,
+  createForDate,
+  createForTime,
+  onClose,
+}: Props) {
   const isNew = !event;
   const [editing, setEditing] = useState(isNew);
 
   const [title, setTitle] = useState(event?.title ?? "");
   const [type, setType] = useState<EventType>(event?.type ?? "reminder");
   const [date, setDate] = useState(event?.date ?? createForDate ?? "");
-  const [time, setTime] = useState(event?.time ?? "");
+  const [time, setTime] = useState(event?.time ?? createForTime ?? "");
   const [description, setDescription] = useState(event?.description ?? "");
 
   // Close on Escape
@@ -58,17 +65,24 @@ export default function EventModal({ event, createForDate, onClose }: Props) {
 
   async function save() {
     if (!title.trim() || !date) return;
-    const payload = {
+    const basePayload = {
       title: title.trim(),
       type,
       date,
-      time: time || undefined,
-      description: description.trim() || undefined,
     };
     if (event) {
-      await updateEvent(event.id, payload);
+      await updateEvent(event.id, {
+        ...basePayload,
+        time: time || null,
+        description: description.trim() || null,
+      });
     } else {
-      await addEvent({ ...payload, source: "manual" });
+      await addEvent({
+        ...basePayload,
+        time: time || undefined,
+        description: description.trim() || undefined,
+        source: "manual",
+      });
     }
     onClose();
   }

@@ -14,6 +14,7 @@ import {
   Type,
   Pin,
   PinOff,
+  Send,
 } from "lucide-react";
 import { useDisplaySettings } from "./DisplaySettingsContext";
 import { Skeleton } from "./Skeleton";
@@ -226,17 +227,19 @@ export default function Sidebar() {
           </div>
         </div>
 
-        <button
-          className={`sidebar-new-btn${collapsed ? " icon-only" : ""}`}
-          onClick={newChat}
-          title="New Chat"
-        >
-          <MessageSquarePlus size={collapsed ? 20 : 18} />
-          {!collapsed && <span>New Chat</span>}
-        </button>
+        <div className="sidebar-new-wrap">
+          <button
+            className={`sidebar-new-btn${collapsed ? " icon-only" : ""}`}
+            onClick={newChat}
+            title="New Chat"
+          >
+            <MessageSquarePlus size={collapsed ? 20 : 18} />
+            {!collapsed && <span className="sb-label">New Chat</span>}
+          </button>
+        </div>
 
         {!collapsed && (
-          <nav className="sidebar-chats">
+          <nav className="sidebar-chats" aria-label="Recent chats">
             {chats.length === 0 && (
               <p className="muted" style={{ fontSize: 13, padding: "0 4px" }}>
                 No chats yet
@@ -274,52 +277,69 @@ export default function Sidebar() {
 
         {collapsed && <div className="sidebar-spacer" />}
 
-        <nav className="sidebar-nav">
-          <Link
-            href="/daily-notes"
-            className={navCls("/daily-notes")}
-            onClick={handleNavClick}
-            title="Daily Notes"
-          >
-            <NotebookPen size={collapsed ? 20 : 18} />
-            {!collapsed && <span className="sni-label">Daily Notes</span>}
-          </Link>
-          <Link
-            href="/calendar"
-            className={navCls("/calendar")}
-            onClick={handleNavClick}
-            title="Calendar"
-          >
-            <CalendarDays size={collapsed ? 20 : 18} />
-            {!collapsed && <span className="sni-label">Calendar</span>}
-          </Link>
-          <Link
-            href="/memory"
-            className={navCls("/memory")}
-            onClick={handleNavClick}
-            title="Memory"
-          >
-            <Brain size={collapsed ? 20 : 18} />
-            {!collapsed && <span className="sni-label">Memory</span>}
-          </Link>
-          <Link
-            href="/settings"
-            className={navCls("/settings")}
-            onClick={handleNavClick}
-            title="Settings"
-          >
-            <Settings size={collapsed ? 20 : 18} />
-            {!collapsed && <span className="sni-label">Settings</span>}
-          </Link>
-          <button
-            className={`sidebar-nav-item${collapsed ? " icon-only" : ""}${aaOpen ? " active" : ""}`}
-            onClick={toggleAa}
-            title="Display settings"
-          >
-            <Type size={collapsed ? 20 : 18} />
-            {!collapsed && <span className="sni-label">Display</span>}
-          </button>
-          <ThemeToggle />
+        <nav className="sidebar-nav" aria-label="Sidebar navigation">
+          {!collapsed && <div className="sidebar-nav-label">Workspace</div>}
+          <div className="sidebar-nav-main">
+            <Link
+              href="/daily-notes"
+              className={navCls("/daily-notes")}
+              onClick={handleNavClick}
+              title="Daily Notes"
+            >
+              <NotebookPen size={collapsed ? 20 : 18} />
+              {!collapsed && <span className="sni-label">Notes</span>}
+            </Link>
+            <Link
+              href="/calendar"
+              className={navCls("/calendar")}
+              onClick={handleNavClick}
+              title="Calendar"
+            >
+              <CalendarDays size={collapsed ? 20 : 18} />
+              {!collapsed && <span className="sni-label">Calendar</span>}
+            </Link>
+            <Link
+              href="/memory"
+              className={navCls("/memory")}
+              onClick={handleNavClick}
+              title="Memory"
+            >
+              <Brain size={collapsed ? 20 : 18} />
+              {!collapsed && <span className="sni-label">Memory</span>}
+            </Link>
+            <Link
+              href="/telegram"
+              className={navCls("/telegram")}
+              onClick={handleNavClick}
+              title="Telegram"
+            >
+              <Send size={collapsed ? 20 : 18} />
+              {!collapsed && <span className="sni-label">Telegram</span>}
+            </Link>
+          </div>
+
+          <div className="sidebar-utility-row" aria-label="Quick controls">
+            <Link
+              href="/settings"
+              className={`${navCls("/settings")} sidebar-utility-btn`}
+              onClick={handleNavClick}
+              title="Settings"
+              aria-label="Settings"
+            >
+              <Settings size={collapsed ? 20 : 18} />
+              <span className="sni-label">Settings</span>
+            </Link>
+            <button
+              className={`sidebar-nav-item sidebar-utility-btn${collapsed ? " icon-only" : ""}${aaOpen ? " active" : ""}`}
+              onClick={toggleAa}
+              title="Display settings"
+              aria-label="Display settings"
+            >
+              <Type size={collapsed ? 20 : 18} />
+              <span className="sni-label">Display</span>
+            </button>
+            <ThemeToggle />
+          </div>
         </nav>
       </aside>
 
